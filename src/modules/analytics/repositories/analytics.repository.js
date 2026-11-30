@@ -1,3 +1,5 @@
+const { ReportSalesRepository } = require("./report-sales.repository");
+const { rangeStart, rangeEnd } = require("../../../shared/domain/reporting-metrics");
 const { AnalyticsModel } = require("../models/analytics.model");
 const { knex } = require("../../../infrastructure/postgres/postgres-client");
 const { ReturnModel } = require("../../returns/models/return.model");
@@ -31,6 +33,7 @@ class AnalyticsRepository {
       productViews,
       recentOrders,
       salesDetails,
+      orderPerformance,
     ] = await Promise.all([
       this.getSellerOrderSummary(sellerId, { fromDate, toDate }),
       this.getSellerFinanceSummary(sellerId, { fromDate, toDate }),
@@ -40,6 +43,7 @@ class AnalyticsRepository {
       this.getSellerProductViews(sellerId, { fromDate, toDate }),
       this.getSellerRecentOrders(sellerId, { fromDate, toDate, limit: recentLimit }),
       this.getSellerSalesDetails(sellerId, { fromDate, toDate, limit: recentLimit }),
+      this.getOrderPerformance({ sellerId, fromDate, toDate }),
     ]);
 
     const returnRate = this.rate(returnSummary.returnCount, orderSummary.orderCount);
@@ -69,11 +73,12 @@ class AnalyticsRepository {
         productViews,
       }),
       salesDetails,
+      orderPerformance,
       recentOrders,
     };
   }
 
-  async getAdminDashboard({ fromDate = null, toDate = null, topSellerLimit = 10 } = {}) {
+  async getAdminDashboard({ fromDate = null, toDate = null, topSellerLimit = 10, fullReport = false } = {}) {
     const [
       orderSummary,
       statusBreakdown,
@@ -83,6 +88,8 @@ class AnalyticsRepository {
       deliverySummary,
       returnSummary,
       sellerPerformance,
+      salesDetails,
+      orderPerformance,
     ] = await Promise.all([
       this.getAdminOrderSummary({ fromDate, toDate }),
       this.getOrderStatusBreakdown({ fromDate, toDate }),
@@ -91,7 +98,9 @@ class AnalyticsRepository {
       this.getAdminPayoutSummary({ fromDate, toDate }),
       this.getAdminDeliverySummary({ fromDate, toDate }),
       this.getReturnSummary({ fromDate, toDate }),
-      this.getSellerPerformance({ fromDate, toDate, limit: topSellerLimit }),
+      this.getSellerPerformance({ fromDate, toDate, limit: fullReport ? null : topSellerLimit }),
+      this.getSellerSalesDetails(null, { fromDate, toDate, limit: fullReport ? null : 10 }),
+      this.getOrderPerformance({ fromDate, toDate }),
     ]);
 
     return {
@@ -113,10 +122,40 @@ class AnalyticsRepository {
         successRate: this.rate(deliverySummary.deliveredShipments, deliverySummary.totalShipments),
       },
       sellerPerformance,
+      salesDetails,
+      orderPerformance,
+      salesSummary: this.composeSellerSalesSummary({ fromDate, toDate,
+        orderSummary: { ...orderSummary, totalSalesAmount: orderSummary.gmvAmount },
+        financeSummary: { ...financeSummary, commissionAmount: financeSummary.commissionRevenueAmount, netSellerRevenue: financeSummary.sellerPayableAmount }, returnSummary }),
     };
   }
 
+  async getOrderPerformance({ sellerId, fromDate, toDate } = {}) {
+    const items = await new ReportSalesRepository().getItems({ sellerId, fromDate, toDate });
+    const groups = new Map();
+    for (const item of items) {
+      const value = new Date(item.order_date);
+      if (Number.isNaN(value.getTime())) continue;
+      const key = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(value);
+      if (!groups.has(key)) groups.set(key, { date: key, label: key, orders: new Set(), revenue: 0 });
+      const group = groups.get(key);
+      group.orders.add(String(item.order_id));
+      group.revenue += item.report.revenue;
+    }
+    return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date)).map(row => ({
+      date: row.date, label: row.label, orders: row.orders.size, revenue: this.money(row.revenue),
+      averageOrderValue: this.average(row.revenue, row.orders.size),
+    }));
+  }
+
   async getSellerOrderSummary(sellerId, range = {}) {
+    const report = new ReportSalesRepository();
+    const reportItems = await report.getItems({ sellerId, ...range });
+    const totals = report.summarize(reportItems);
+    const adjusted = key => this.money(reportItems.reduce((sum, item) => {
+      const fraction = item.report.grossRevenue > 0 ? item.report.revenue / item.report.grossRevenue : 0;
+      return sum + Number(item[key] || 0) * fraction;
+    }, 0));
     const row = await knex("order_items as oi")
       .join("orders as o", "o.id", "oi.order_id")
       .where("oi.seller_id", sellerId)
@@ -149,14 +188,18 @@ class AnalyticsRepository {
       cancelledOrders: Number(row?.cancelled_orders || 0),
       returnedOrders: Number(row?.returned_orders || 0),
       refundedOrders: Number(row?.refunded_orders || 0),
-      totalProductsSold: Number(row?.total_products_sold || 0),
-      totalSalesAmount: this.money(row?.total_sales_amount),
-      discountAmount: this.money(row?.discount_amount),
-      gstAmount: this.money(row?.gst_amount),
-      commissionAmount: this.money(row?.commission_amount),
+      totalProductsSold: totals.purchases,
+      totalSalesAmount: totals.revenue,
+      gmvAmount: totals.revenue,
+      grossSalesAmount: totals.grossRevenue,
+      completedReturnRefundAmount: totals.refundAmount,
+      saleOrderCount: totals.saleOrderCount,
+      discountAmount: adjusted("discount_amount"),
+      gstAmount: adjusted("tax_amount"),
+      commissionAmount: adjusted("platform_fee_amount"),
       commissionTaxAmount: this.money(row?.commission_tax_amount),
       sellerPayoutBaseAmount: this.money(row?.seller_payout_base_amount),
-      averageOrderValue: this.average(row?.total_sales_amount, row?.order_count),
+      averageOrderValue: this.average(totals.revenue, totals.saleOrderCount),
       currency: row?.currency || "INR",
     };
   }
@@ -302,13 +345,13 @@ class AnalyticsRepository {
       totalProductsSold: Number(orderSummary.totalProductsSold || 0),
       completedOrders: Number(orderSummary.deliveredOrders || 0),
       cancelledOrders: Number(orderSummary.cancelledOrders || 0),
-      returnedOrders: Number(orderSummary.returnedOrders || returnSummary.returnCount || 0),
-      refundedOrders: Number(orderSummary.refundedOrders || returnSummary.refundedCount || 0),
+      returnedOrders: Number(orderSummary.returnedOrders ?? returnSummary.returnCount ?? 0),
+      refundedOrders: Number(orderSummary.refundedOrders ?? returnSummary.refundedCount ?? 0),
       productViews: Number(productViews || 0),
-      grossSales: this.money(financeSummary.grossAmount || orderSummary.totalSalesAmount),
+      grossSales: this.money(orderSummary.grossSalesAmount),
       discount: this.money(orderSummary.discountAmount),
-      shipping: this.money(financeSummary.shippingAmount),
-      refundAmount: this.money(financeSummary.refundAdjustmentAmount || returnSummary.refundAmount),
+      shipping: financeSummary.shippingAmount == null ? null : this.money(financeSummary.shippingAmount),
+      refundAmount: this.money(returnSummary.refundAmount),
       commission: this.money(financeSummary.commissionAmount),
       netSellerEarnings: this.money(financeSummary.netSellerRevenue),
     };
@@ -317,7 +360,7 @@ class AnalyticsRepository {
   async getSellerSalesDetails(sellerId, { fromDate = null, toDate = null, limit = 10 } = {}) {
     const commissionAggregate = knex("seller_commissions")
       .select("order_item_id")
-      .where("seller_id", sellerId)
+      .modify(query => { if (sellerId) query.where("seller_id", sellerId); })
       .groupBy("order_item_id")
       .sum({ commission_amount: "commission_amount" })
       .sum({ refund_amount: "refund_amount" })
@@ -332,7 +375,7 @@ class AnalyticsRepository {
       .join("orders as o", "o.id", "oi.order_id")
       .leftJoin(commissionAggregate, "sc.order_item_id", "oi.id")
       .leftJoin("seller_payouts as sp", knex.raw("sp.id::text"), "sc.payout_id")
-      .where("oi.seller_id", sellerId)
+      .modify(query => { if (sellerId) query.where("oi.seller_id", sellerId); })
       .modify((builder) => this.applyDateRange(builder, { fromDate, toDate }, "o.created_at"))
       .select(
         "o.id as order_id",
@@ -367,15 +410,17 @@ class AnalyticsRepository {
         "sp.created_at as payout_created_at",
       )
       .orderBy("o.created_at", "desc")
-      .limit(Number(limit || 10));
+      .modify(query => { if (limit !== null) query.limit(Number(limit || 10)); });
 
+    const sales = await new ReportSalesRepository().getItems({ sellerId, fromDate, toDate });
+    const metrics = new Map(sales.map(row => [String(row.id), row.report]));
     return rows.map((row) => {
       const subtotal = this.money(Number(row.unit_price || 0) * Number(row.quantity || 0));
       const discount = this.money(row.discount_amount);
       const tax = this.money(row.tax_amount);
       const shipping = this.money(row.shipping_amount);
       const shippingDeduction = this.money(row.shipping_deduction_amount);
-      const grossAmount = this.money(Number(row.line_total || subtotal || 0) - discount + tax + shipping);
+      const grossAmount = metrics.get(String(row.order_item_id))?.revenue ?? 0;
       return {
         orderId: row.order_number || row.order_id,
         orderUuid: row.order_id,
@@ -395,7 +440,7 @@ class AnalyticsRepository {
         tax,
         shipping,
         grossAmount,
-        refundAmount: this.money(row.refund_amount),
+        refundAmount: metrics.get(String(row.order_item_id))?.refundAmount ?? 0,
         commission: this.money(row.commission_amount),
         shippingDeduction,
         netSellerEarnings: this.money(row.net_amount),
@@ -424,6 +469,11 @@ class AnalyticsRepository {
   }
 
   async getAdminOrderSummary(range = {}) {
+    const report = new ReportSalesRepository();
+    const reportItems = await report.getItems(range);
+    const totals = report.summarize(reportItems);
+    const adjusted = key => this.money(reportItems.reduce((sum, item) => sum + Number(item[key] || 0) *
+      (item.report.grossRevenue > 0 ? item.report.revenue / item.report.grossRevenue : 0), 0));
     const row = await knex("orders")
       .modify((builder) => this.applyDateRange(builder, range, "created_at"))
       .select(knex.raw(`
@@ -444,13 +494,17 @@ class AnalyticsRepository {
       orderCount: Number(row?.order_count || 0),
       deliveredOrders: Number(row?.delivered_orders || 0),
       cancelledOrders: Number(row?.cancelled_orders || 0),
-      gmvAmount: this.money(row?.gmv_amount),
-      payableAmount: this.money(row?.payable_amount),
-      itemSubtotalAmount: this.money(row?.item_subtotal_amount),
-      discountAmount: this.money(row?.discount_amount),
-      gstAmount: this.money(row?.gst_amount),
+      gmvAmount: totals.revenue,
+      grossSalesAmount: totals.grossRevenue,
+      totalProductsSold: totals.purchases,
+      completedReturnRefundAmount: totals.refundAmount,
+      saleOrderCount: totals.saleOrderCount,
+      payableAmount: totals.revenue,
+      itemSubtotalAmount: adjusted("line_total"),
+      discountAmount: adjusted("discount_amount"),
+      gstAmount: adjusted("tax_amount"),
       shippingFeeAmount: this.money(row?.shipping_fee_amount),
-      averageOrderValue: this.average(row?.gmv_amount, row?.order_count),
+      averageOrderValue: this.average(totals.revenue, totals.saleOrderCount),
       currency: row?.currency || "INR",
     };
   }
@@ -590,35 +644,27 @@ class AnalyticsRepository {
   }
 
   async getSellerPerformance({ fromDate = null, toDate = null, limit = 10 } = {}) {
-    const rows = await knex("order_items as oi")
-      .join("orders as o", "o.id", "oi.order_id")
-      .modify((builder) => this.applyDateRange(builder, { fromDate, toDate }, "o.created_at"))
-      .select("oi.seller_id")
-      .countDistinct({ order_count: "o.id" })
-      .sum({ gmv_amount: "oi.line_total" })
-      .sum({ gst_amount: "oi.tax_amount" })
-      .sum({ commission_amount: "oi.platform_fee_amount" })
-      .select(knex.raw(`
-        COUNT(DISTINCT o.id) FILTER (WHERE o.status IN (${this.bindings(DELIVERED_ORDER_STATUSES)}))::INT AS delivered_orders,
-        COALESCE(SUM(${this.jsonNumberSql("oi.pricing_snapshot", "platformFeeTaxAmount")}), 0)::NUMERIC AS commission_tax_amount
-      `, DELIVERED_ORDER_STATUSES))
-      .groupBy("oi.seller_id")
-      .orderBy("gmv_amount", "desc")
-      .limit(Number(limit || 10));
-
-    const sellerNames = await this.getSellerNameMap(rows.map((row) => row.seller_id));
-
-    return rows.map((row) => ({
-      sellerId: row.seller_id,
-      sellerName: sellerNames.get(String(row.seller_id)) || row.seller_id,
-      orderCount: Number(row.order_count || 0),
-      deliveredOrders: Number(row.delivered_orders || 0),
-      gmvAmount: this.money(row.gmv_amount),
-      gstAmount: this.money(row.gst_amount),
-      commissionAmount: this.money(row.commission_amount),
-      commissionTaxAmount: this.money(row.commission_tax_amount),
-      deliveryRate: this.rate(row.delivered_orders, row.order_count),
-    }));
+    const report = new ReportSalesRepository();
+    const items = await report.getItems({ fromDate, toDate });
+    const groups = new Map();
+    for (const item of items) {
+      const id = String(item.seller_id);
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(item);
+    }
+    const names = await this.getSellerNameMap([...groups.keys()]);
+    return [...groups].map(([sellerId, rows]) => {
+      const totals = report.summarize(rows);
+      const deliveredOrders = new Set(rows.filter(row => DELIVERED_ORDER_STATUSES.includes(row.order_status)).map(row => row.order_id)).size;
+      return {
+        sellerId, sellerName: names.get(sellerId) || sellerId,
+        orderCount: totals.orderCount, deliveredOrders,
+        gmvAmount: totals.revenue,
+        gstAmount: this.money(rows.reduce((sum, row) => sum + Number(row.tax_amount || 0) * (row.report.grossRevenue > 0 ? row.report.revenue / row.report.grossRevenue : 0), 0)),
+        commissionAmount: this.money(rows.reduce((sum, row) => sum + Number(row.platform_fee_amount || 0) * (row.report.grossRevenue > 0 ? row.report.revenue / row.report.grossRevenue : 0), 0)),
+        deliveryRate: this.rate(deliveredOrders, totals.orderCount),
+      };
+    }).sort((a, b) => b.gmvAmount - a.gmvAmount).slice(0, limit === null ? undefined : Number(limit || 10));
   }
 
   async getReturnSummary({ sellerId = null, fromDate = null, toDate = null } = {}) {
@@ -637,31 +683,42 @@ class AnalyticsRepository {
       filter.createdAt = createdAt;
     }
 
-    const rows = await ReturnModel.aggregate([
-      { $match: filter },
-      {
-        $group: {
-          _id: null,
-          returnCount: { $sum: 1 },
-          refundedCount: {
-            $sum: {
-              $cond: [{ $in: ["$status", RETURN_REFUNDED_STATUSES] }, 1, 0],
-            },
-          },
-          refundAmount: {
-            $sum: {
-              $ifNull: ["$refund.refundedAmount", { $ifNull: ["$refundAmount", 0] }],
-            },
-          },
-        },
-      },
-    ]);
-
-    const row = rows[0] || {};
+    const requests = await ReturnModel.find(filter).select("items refund status sellerId").lean();
+    const refundFilter = { ...(sellerId ? { $or: [{ sellerId: String(sellerId) }, { "items.sellerId": String(sellerId) }] } : {}) };
+    const processed = {};
+    if (fromDate) processed.$gte = new Date(rangeStart(fromDate));
+    if (toDate) processed.$lte = new Date(rangeEnd(toDate));
+    if (Object.keys(processed).length) refundFilter["refund.processedAt"] = processed;
+    const refundedRequests = await ReturnModel.find(refundFilter).select("items refund sellerId").lean();
+    const sellerShare = (items = []) => {
+      if (!sellerId) return 1;
+      const total = items.reduce((sum, item) => sum + Number(item.refundAmount || 0), 0);
+      const selected = items.filter(item => String(item.sellerId || item.seller_id) === String(sellerId))
+        .reduce((sum, item) => sum + Number(item.refundAmount || 0), 0);
+      return total > 0 ? selected / total : 0;
+    };
+    const returnRefundAmount = refundedRequests.reduce((sum, request) => {
+      const share = sellerId && String(request.sellerId) === String(sellerId) ? 1 : sellerShare(request.items);
+      return sum + Number(request.refund?.refundedAmount || 0) * share;
+    }, 0);
+    const cancellations = await knex("order_cancellations")
+      .where("refund_status", "completed")
+      .modify(query => {
+        this.applyDateRange(query, { fromDate, toDate }, "completed_at");
+        if (sellerId) query.whereRaw("EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(items, '[]'::jsonb)) item WHERE item->>'sellerId' = ? OR item->>'seller_id' = ?)", [String(sellerId), String(sellerId)]);
+      })
+      .select("items", "refund_amount");
+    const cancellationRefundAmount = cancellations.reduce((sum, request) => {
+      let items = request.items || [];
+      if (typeof items === "string") { try { items = JSON.parse(items); } catch { items = []; } }
+      return sum + Number(request.refund_amount || 0) * sellerShare(items);
+    }, 0);
     return {
-      returnCount: Number(row.returnCount || 0),
-      refundedCount: Number(row.refundedCount || 0),
-      refundAmount: this.money(row.refundAmount),
+      returnCount: requests.length,
+      refundedCount: requests.filter(request => Number(request.refund?.refundedAmount || 0) > 0).length,
+      returnRefundAmount: this.money(returnRefundAmount),
+      cancellationRefundAmount: this.money(cancellationRefundAmount),
+      refundAmount: this.money(returnRefundAmount + cancellationRefundAmount),
     };
   }
 
@@ -704,11 +761,11 @@ class AnalyticsRepository {
   }
 
   normalizeDateRangeStart(value) {
-    return this.isDateOnly(value) ? `${value} 00:00:00` : value;
+    return rangeStart(value);
   }
 
   normalizeDateRangeEnd(value) {
-    return this.isDateOnly(value) ? `${value} 23:59:59.999` : value;
+    return rangeEnd(value);
   }
 
   jsonNumberSql(jsonColumn, key) {

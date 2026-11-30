@@ -56,7 +56,7 @@ class AnalyticsService {
         sellerId,
         fromDate: query.fromDate || null,
         toDate: query.toDate || null,
-        recentLimit: Number(query.limit || 10),
+        recentLimit: query.fullReport ? null : Number(query.limit || 10),
       }),
       this.commissionService.getSellerWalletSummary(sellerId, {
         fromDate: query.fromDate || null,
@@ -90,6 +90,7 @@ class AnalyticsService {
       fromDate: query.fromDate || null,
       toDate: query.toDate || null,
       topSellerLimit: Number(query.limit || 10),
+      fullReport: query.fullReport === true,
     });
   }
 

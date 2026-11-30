@@ -1029,117 +1029,37 @@ class ProductRepository {
   }
 
   async getTopProducts(limit = 10, metric = "purchases", filter = {}, range = {}) {
-    const safeLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
-    const metricKey = metric === "revenue"
-      ? "revenue"
-      : metric === "views"
-        ? "views"
-        : metric === "orderCount"
-          ? "orderCount"
-          : "purchases";
-
-    if (metricKey === "views") {
-      const products = await ProductModel.find({ status: "active", ...filter })
-        .select("title sku sellerId price analytics status")
-        .sort({
-          "analytics.views": -1,
-          "analytics.cartAdds": -1,
-          "analytics.wishlistAdds": -1,
-          createdAt: -1,
-        })
-        .limit(safeLimit)
-        .lean();
-      const productIds = products.map((product) => String(product._id || product.id || "")).filter(Boolean);
-
-      if (!productIds.length) return [];
-
-      const salesRows = await knex("order_items as oi")
-        .join("orders as o", "o.id", "oi.order_id")
-        .whereIn("oi.product_id", productIds)
-        .modify((builder) => {
-          if (filter.sellerId) builder.where("oi.seller_id", String(filter.sellerId));
-          if (range.fromDate) builder.where("o.created_at", ">=", this.normalizeDateRangeStart(range.fromDate));
-          if (range.toDate) builder.where("o.created_at", "<=", this.normalizeDateRangeEnd(range.toDate));
-        })
-        .select("oi.product_id")
-        .sum({ purchases: "oi.quantity" })
-        .sum({ revenue: "oi.line_total" })
-        .countDistinct({ order_count: "o.id" })
-        .groupBy("oi.product_id");
-      const salesByProduct = new Map(salesRows.map((row) => [
-        String(row.product_id),
-        {
-          purchases: Number(row.purchases || 0),
-          revenue: Number(row.revenue || 0),
-          orderCount: Number(row.order_count || 0),
-        },
-      ]));
-
-      return products.map((product) => {
-        const sales = salesByProduct.get(String(product._id || product.id || "")) || {};
-        return {
-          ...product,
-          analytics: {
-            ...(product.analytics || {}),
-            purchases: Number(sales.purchases || 0),
-            revenue: Number(sales.revenue || 0),
-            orderCount: Number(sales.orderCount || 0),
-          },
-        };
-      });
-    }
-
-    const sortColumn = metricKey === "revenue"
-      ? "revenue"
-      : metricKey === "orderCount"
-        ? "order_count"
-        : "purchases";
-    const salesRows = await knex("order_items as oi")
-      .join("orders as o", "o.id", "oi.order_id")
-      .modify((builder) => {
-        if (filter.sellerId) builder.where("oi.seller_id", String(filter.sellerId));
-        if (range.fromDate) builder.where("o.created_at", ">=", this.normalizeDateRangeStart(range.fromDate));
-        if (range.toDate) builder.where("o.created_at", "<=", this.normalizeDateRangeEnd(range.toDate));
-      })
-      .select("oi.product_id")
-      .sum({ purchases: "oi.quantity" })
-      .sum({ revenue: "oi.line_total" })
-      .countDistinct({ order_count: "o.id" })
-      .groupBy("oi.product_id")
-      .orderBy(sortColumn, "desc")
-      .limit(safeLimit * 5);
-
-    const productIds = salesRows.map((row) => String(row.product_id || "")).filter(Boolean);
+    const { ReportSalesRepository } = require('../../analytics/repositories/report-sales.repository');
+    const report = new ReportSalesRepository();
+    // Full reports include inactive/no-sale products too; a ranking is only a view.
+    const products = await ProductModel.find(filter).select("title sku sellerId price analytics status").lean();
+    const productIds = products.map(product => String(product._id || product.id));
     if (!productIds.length) return [];
-
-    const products = await ProductModel.find({
-      status: "active",
-      ...filter,
-      _id: { $in: productIds },
-    })
-      .select("title sku sellerId price analytics status")
-      .lean();
-    const productById = new Map(products.map((product) => [
-      String(product._id || product.id || ""),
-      product,
-    ]));
-
-    return salesRows
-      .map((row) => {
-        const product = productById.get(String(row.product_id));
-        if (!product) return null;
-        return {
-          ...product,
-          analytics: {
-            ...(product.analytics || {}),
-            purchases: Number(row.purchases || 0),
-            revenue: Number(row.revenue || 0),
-            orderCount: Number(row.order_count || 0),
-          },
-        };
-      })
-      .filter(Boolean)
-      .slice(0, safeLimit);
+    const sales = await report.getItems({ ...range, sellerId: filter.sellerId, productIds });
+    const byProduct = new Map();
+    for (const row of sales) {
+      const id = String(row.product_id);
+      const values = byProduct.get(id) || [];
+      values.push(row);
+      byProduct.set(id, values);
+    }
+    const results = products.map(product => {
+      const totals = report.summarize(byProduct.get(String(product._id || product.id)) || []);
+      return {
+        ...product,
+        analytics: {
+          ...(product.analytics || {}),
+          purchases: totals.purchases, revenue: totals.revenue,
+          grossRevenue: totals.grossRevenue, refundAmount: totals.refundAmount,
+          orderCount: totals.saleOrderCount,
+        },
+        activityPeriod: "lifetime",
+        salesPeriod: "order_created_cohort_current_adjustments",
+      };
+    });
+    const key = ['views', 'revenue', 'orderCount'].includes(metric) ? metric : 'purchases';
+    results.sort((a, b) => Number(b.analytics[key] || 0) - Number(a.analytics[key] || 0) || String(a._id).localeCompare(String(b._id)));
+    return range.fullReport ? results : results.slice(0, Math.min(Math.max(Number(limit) || 10, 1), 100));
   }
 
   normalizeDateRangeStart(value) {

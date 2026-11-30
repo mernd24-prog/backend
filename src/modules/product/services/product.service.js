@@ -5597,7 +5597,7 @@ class ProductService {
       limit,
       metric,
       this.buildReportProductFilter(actor, query),
-      { fromDate: query.fromDate || null, toDate: query.toDate || null },
+      { fromDate: query.fromDate || null, toDate: query.toDate || null, fullReport: query.fullReport === true || query.fullReport === "true" },
     );
   }
 

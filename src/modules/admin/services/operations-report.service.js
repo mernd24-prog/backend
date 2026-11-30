@@ -1,3 +1,5 @@
+const { ReportSalesRepository } = require("../../analytics/repositories/report-sales.repository");
+const { rangeStart, rangeEnd } = require("../../../shared/domain/reporting-metrics");
 const { knex } = require("../../../infrastructure/postgres/postgres-client");
 const { ProductModel } = require("../../product/models/product.model");
 const { InventoryTransactionModel } = require("../../inventory/models/inventory-transaction.model");
@@ -67,14 +69,14 @@ class OperationsReportService {
   }
 
   applyDateRange(query, filters = {}, column = "created_at") {
-    if (filters.fromDate) query.where(column, ">=", filters.fromDate);
-    if (filters.toDate) query.where(column, "<=", filters.toDate);
+    if (filters.fromDate) query.where(column, ">=", rangeStart(filters.fromDate));
+    if (filters.toDate) query.where(column, "<=", rangeEnd(filters.toDate));
   }
 
   mongoDateFilter(filters = {}) {
     const createdAt = {};
-    if (filters.fromDate) createdAt.$gte = new Date(filters.fromDate);
-    if (filters.toDate) createdAt.$lte = new Date(filters.toDate);
+    if (filters.fromDate) createdAt.$gte = new Date(rangeStart(filters.fromDate));
+    if (filters.toDate) createdAt.$lte = new Date(rangeEnd(filters.toDate));
     return Object.keys(createdAt).length ? { createdAt } : {};
   }
 
@@ -374,7 +376,7 @@ class OperationsReportService {
           ["Returns", rows.length],
           ["Refunded", rows.filter((row) => ["refunded", "partially_refunded"].includes(row.status)).length],
           ["Refund Amount", this.money(rows.reduce((sum, row) => sum + this.returnRefundAmount(row), 0))],
-          ["QC Failed", rows.filter((row) => ["qc_failed", "qc_completed"].includes(row.status)).length],
+          ["QC Failed", rows.filter((row) => ["qc_failed", "qc_failure_upheld"].includes(row.status)).length],
         ],
         headers: [
           "Return ID", "Return Number", "Order ID", "Buyer ID", "Seller ID", "Reason",
@@ -445,8 +447,8 @@ class OperationsReportService {
 
   async buildRefundsReport(filters) {
     const [returns, cancellations] = await Promise.all([
-      this.queryReturns({ ...filters, limit: Math.ceil(filters.limit / 2), offset: 0 }),
-      this.queryCancellations({ ...filters, limit: Math.ceil(filters.limit / 2), offset: 0 }),
+      this.queryReturns({ ...filters, limit: filters.offset + filters.limit, offset: 0 }),
+      this.queryCancellations({ ...filters, limit: filters.offset + filters.limit, offset: 0 }),
     ]);
 
     const rows = [
@@ -474,7 +476,7 @@ class OperationsReportService {
         buyerId: row.buyer_id,
         sellerIds: this.sellerIdsFromItems(row.items).join(", "),
         status: row.refund_status || row.status,
-        amount: Number(row.refund_amount || 0),
+        amount: row.refund_status === "completed" ? Number(row.refund_amount || 0) : 0,
         walletAmount: Number(row.wallet_refund_amount || 0),
         providerAmount: Number(row.provider_refund_amount || 0),
         providerRefundId: row.provider_refund_id || "-",
@@ -495,13 +497,13 @@ class OperationsReportService {
         filters,
         summary: [
           ["Refund Rows", rows.length],
-          ["Refund Amount", this.money(rows.reduce((sum, row) => sum + Number(row.amount || 0), 0))],
-          ["Wallet Amount", this.money(rows.reduce((sum, row) => sum + Number(row.walletAmount || 0), 0))],
-          ["Provider Amount", this.money(rows.reduce((sum, row) => sum + Number(row.providerAmount || 0), 0))],
+          ["Completed Refund Amount", this.money(rows.reduce((sum, row) => sum + Number(row.amount || 0), 0))],
+          ["Wallet Allocation", this.money(rows.reduce((sum, row) => sum + Number(row.walletAmount || 0), 0))],
+          ["Provider Allocation", this.money(rows.reduce((sum, row) => sum + Number(row.providerAmount || 0), 0))],
         ],
         headers: [
           "Source", "Reference ID", "Reference Number", "Order ID", "Buyer ID", "Seller IDs",
-          "Status", "Refund Amount", "Wallet Amount", "Provider Amount", "Provider Refund ID",
+          "Status", "Completed Refund Amount", "Wallet Allocation", "Provider Allocation", "Provider Refund ID",
           "Method", "Reason", "Created At",
         ],
         rows: rows.map((row) => [
@@ -763,21 +765,25 @@ class OperationsReportService {
   }
 
   async querySellerOrderScorecards(filters = {}) {
-    const query = knex("order_items as oi")
-      .join("orders as o", "o.id", "oi.order_id")
-      .select("oi.seller_id")
-      .countDistinct({ order_count: "o.id" })
-      .sum({ gmv_amount: "oi.line_total" })
-      .sum({ tax_amount: "oi.tax_amount" })
-      .sum({ commission_amount: "oi.platform_fee_amount" })
-      .select(knex.raw(`
-        COUNT(DISTINCT o.id) FILTER (WHERE o.status IN ('delivered', 'fulfilled', 'completed'))::INT AS delivered_orders,
-        COUNT(DISTINCT o.id) FILTER (WHERE o.status IN ('cancelled', 'payment_failed'))::INT AS cancelled_orders
-      `))
-      .groupBy("oi.seller_id");
-    if (filters.sellerId) query.where("oi.seller_id", filters.sellerId);
-    this.applyDateRange(query, filters, "o.created_at");
-    return query;
+    const report = new ReportSalesRepository();
+    const items = await report.getItems(filters);
+    const grouped = new Map();
+    for (const item of items) {
+      const id = String(item.seller_id);
+      if (!grouped.has(id)) grouped.set(id, []);
+      grouped.get(id).push(item);
+    }
+    return [...grouped].map(([seller_id, rows]) => {
+      const totals = report.summarize(rows);
+      const adjusted = key => this.money(rows.reduce((sum, row) => sum + Number(row[key] || 0) *
+        (row.report.grossRevenue > 0 ? row.report.revenue / row.report.grossRevenue : 0), 0));
+      return {
+        seller_id, order_count: totals.orderCount, gmv_amount: totals.revenue,
+        tax_amount: adjusted('tax_amount'), commission_amount: adjusted('platform_fee_amount'),
+        delivered_orders: new Set(rows.filter(row => ['delivered', 'fulfilled', 'completed'].includes(row.order_status)).map(row => row.order_id)).size,
+        cancelled_orders: new Set(rows.filter(row => ['cancelled', 'payment_failed'].includes(row.order_status)).map(row => row.order_id)).size,
+      };
+    });
   }
 
   async querySellerShipmentScorecards(filters = {}) {
@@ -960,7 +966,7 @@ class OperationsReportService {
   }
 
   returnRefundAmount(row = {}) {
-    return Number(row.refund?.refundedAmount ?? row.refund?.approvedAmount ?? row.refundAmount ?? 0);
+    return Number(row.refund?.refundedAmount ?? 0);
   }
 
   availableStock(product = {}) {

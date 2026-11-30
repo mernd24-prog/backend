@@ -1,10 +1,11 @@
 const Joi = require("joi");
 
 const dashboardQuerySchema = Joi.object({
-  fromDate: Joi.date().iso(),
-  toDate: Joi.date().iso(),
+  fromDate: Joi.date().iso().raw(),
+  toDate: Joi.date().iso().raw(),
   sellerId: Joi.string().max(64),
   limit: Joi.number().integer().min(1).max(100).default(10),
+  fullReport: Joi.boolean().default(false),
   walletLimit: Joi.number().integer().min(1).max(50).default(5),
 });
 
