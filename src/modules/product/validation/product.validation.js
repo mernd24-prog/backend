@@ -126,7 +126,7 @@ const variantSchema = Joi.object({
   mrp: money().required(),
   // Special price is optional; clients that omit it use the regular variant price.
   salePrice: money().allow(null, "").default((parent) => parent.price),
-  gstRate: gstRateSchema(),
+  gstRate: gstRateSchema().required().messages({ "any.required": "GST rate is required." }),
   stock: optionalNonNegativeInteger().max(MAX_INVENTORY).default(0),
   reservedStock: optionalNonNegativeInteger().max(MAX_INVENTORY).default(0),
   barcode: Joi.string().trim().pattern(/^\d{8,14}$/).allow("", null),

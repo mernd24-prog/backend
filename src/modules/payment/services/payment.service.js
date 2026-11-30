@@ -252,9 +252,55 @@ class PaymentService {
       : operation();
   }
 
+  assertRealCheckoutPayment(payment) {
+    if (payment.provider !== PAYMENT_PROVIDER.RAZORPAY) return;
+    const metadata = this.normalizeJson(payment.metadata, {});
+    if (metadata.mock || metadata.mode === "mock" ||
+        String(payment.providerOrderId || payment.provider_order_id || "").startsWith("rzp_mock") ||
+        String(payment.verificationMethod || payment.verification_method || "").startsWith("mock")) {
+      throw new AppError("This order has a simulated payment record. Contact support to review it before paying again.", 409);
+    }
+  }
+
+  async reconcileCapturedCheckout(payment, actor) {
+    if (payment.provider !== PAYMENT_PROVIDER.RAZORPAY || payment.status !== PAYMENT_STATUS.CAPTURED) return;
+    // A saved payment can outlive a failed order confirmation. Verify it with
+    // Razorpay before retrying the existing order's capture side effects.
+    const provider = paymentProviderRegistry.get(PAYMENT_PROVIDER.RAZORPAY);
+    const gatewayPayment = await provider.fetchPayment({
+      razorpayOrderId: payment.providerOrderId || payment.provider_order_id,
+      razorpayPaymentId: payment.providerPaymentId || payment.provider_payment_id,
+      amount: payment.amount,
+      currency: payment.currency,
+    });
+    if (gatewayPayment.status !== PAYMENT_STATUS.CAPTURED) {
+      throw new AppError("Razorpay has not confirmed capture. Please check this order before paying again.", 409);
+    }
+    await this.orderService.markPaymentCaptured(payment.orderId || payment.order_id, {
+      userId: actor.userId,
+      role: actor.role,
+      metadata: {
+        paymentId: payment.id,
+        provider: payment.provider,
+        providerPaymentId: gatewayPayment.id,
+        providerOrderId: gatewayPayment.order_id,
+        verificationMethod: "gateway_reconciliation",
+      },
+    });
+  }
+
   async initiatePaymentLocked(payload, actor) {
+    if (payload.provider === PAYMENT_PROVIDER.RAZORPAY && env.razorpay.mock) {
+      throw new AppError("Razorpay checkout requires gateway credentials. Simulated payments are disabled for customer checkout.", 503);
+    }
     const existingByKey = await this.paymentRepository.findByIdempotencyKey(payload.idempotencyKey);
     if (existingByKey) {
+      if (String(existingByKey.orderId || existingByKey.order_id || "") !== String(payload.orderId || "") ||
+          String(existingByKey.buyerId || existingByKey.buyer_id || "") !== String(actor.userId || "")) {
+        throw new AppError("Payment request does not belong to this order", 409);
+      }
+      this.assertRealCheckoutPayment(existingByKey);
+      await this.reconcileCapturedCheckout(existingByKey, actor);
       const response = mapPaymentResponse(existingByKey);
       if (response.provider === PAYMENT_PROVIDER.RAZORPAY && response.status === PAYMENT_STATUS.INITIATED)
         response.checkout = buildRazorpayCheckout(response);
@@ -272,6 +318,8 @@ class PaymentService {
       existingPayment.status !== PAYMENT_STATUS.FAILED &&
       existingPayment.provider === payload.provider
     ) {
+      this.assertRealCheckoutPayment(existingPayment);
+      await this.reconcileCapturedCheckout(existingPayment, actor);
       const response = mapPaymentResponse(existingPayment);
       if (
         response.provider === PAYMENT_PROVIDER.RAZORPAY &&
@@ -429,54 +477,6 @@ class PaymentService {
       paymentEvent,
     );
 
-    if (providerOrder.autoCapture) {
-      const paymentVerifiedEvent = makeEvent(
-        DOMAIN_EVENTS.PAYMENT_VERIFIED_V1,
-        {
-          buyerId: actor.userId,
-          orderId: payload.orderId,
-          paymentId: payment.id,
-          provider: payload.provider,
-          providerPaymentId: providerOrder.providerPaymentId,
-          providerOrderId: providerOrder.providerOrderId,
-        },
-        {
-          source: "payment-module",
-        },
-      );
-
-      const updatedPayment = await this.paymentRepository.updatePaymentStatus(
-        payment.id,
-        {
-          status: PAYMENT_STATUS.CAPTURED,
-          providerPaymentId: providerOrder.providerPaymentId,
-          verificationMethod: "mock_auto_capture",
-          metadata: {
-            ...(providerOrder.metadata || {}),
-            autoCaptured: true,
-          },
-          verifiedAt: new Date(),
-        },
-        paymentVerifiedEvent,
-      );
-
-      await this.orderService.markPaymentCaptured(payload.orderId, {
-        userId: actor.userId,
-        role: actor.role,
-        metadata: {
-          paymentId: payment.id,
-          provider: payload.provider,
-          providerPaymentId: providerOrder.providerPaymentId,
-          providerOrderId: providerOrder.providerOrderId,
-          verificationMethod: "mock_auto_capture",
-        },
-      });
-
-      return mapPaymentResponse({
-        ...updatedPayment,
-        checkout: providerOrder.checkout,
-      });
-    }
 
     return mapPaymentResponse({
       ...payment,
@@ -526,8 +526,14 @@ class PaymentService {
       throw new AppError("Payment provider does not match the existing payment record", 400);
     }
 
+    this.assertRealCheckoutPayment(payment);
+    const storedProviderOrderId = payment.provider_order_id || payment.providerOrderId;
+    if (payload.provider === PAYMENT_PROVIDER.RAZORPAY &&
+        (!storedProviderOrderId || storedProviderOrderId !== payload.razorpayOrderId)) {
+      throw new AppError("Razorpay order does not match this order's payment", 400);
+    }
     const provider = paymentProviderRegistry.get(payload.provider);
-    const verification = await provider.verifyPayment(payload);
+    const verification = await provider.verifyPayment({ ...payload, amount: payment.amount, currency: payment.currency });
     const paymentEvent = makeEvent(
       DOMAIN_EVENTS.PAYMENT_VERIFIED_V1,
       {

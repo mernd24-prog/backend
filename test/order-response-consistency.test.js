@@ -285,10 +285,19 @@ test('confirmed order with failed online payment can retry before shipment hando
   assert.equal(calls[0], 'reserve');
   assert.equal(calls[1].payload.paymentStatus, 'initiated');
 });
+test('confirmed order with initiated online payment can reopen checkout', async () => {
+  const { service, calls } = retryFixture({ payment_status: 'initiated' });
+  const result = await service.reopenPayment('order-a', { userId: 'buyer-a', role: 'buyer' });
+  assert.equal(result.status, 'pending_payment');
+  assert.equal(calls[1].payload.paymentStatus, 'initiated');
+});
 for (const [label, overrides, handover, actor] of [
   ['another buyer', {}, false, { userId: 'other', role: 'buyer' }],
   ['shipment handed over', {}, true],
   ['paid order', { payment_status: 'captured' }, false],
+  ['authorized payment', { status: 'pending_payment', payment_status: 'authorized' }, false],
+  ['refunded payment', { status: 'pending_payment', payment_status: 'refunded' }, false],
+  ['initiated shipment handed over', { payment_status: 'initiated' }, true],
   ['COD', { payment_provider: 'cod' }, false],
   ['cancelled order', { status: 'cancelled' }, false],
 ]) {
@@ -305,8 +314,56 @@ test('reused Razorpay initiation restores checkout details instead of returning 
     '../../../config/env': { env: { razorpay: { configured: true, keyId: 'test-key' } } },
   });
   const service = Object.create(PaymentService.prototype);
-  service.paymentRepository = { findByIdempotencyKey: async () => ({ id: 'payment-a', provider: 'razorpay', status: 'initiated', provider_order_id: 'order-provider-a', amount: 100, currency: 'INR' }) };
-  const result = await service.initiatePaymentLocked({ idempotencyKey: 'retry-key' }, { userId: 'buyer-a' });
+  service.paymentRepository = { findByIdempotencyKey: async () => ({ id: 'payment-a', order_id: 'order-a', buyer_id: 'buyer-a', provider: 'razorpay', status: 'initiated', provider_order_id: 'order-provider-a', amount: 100, currency: 'INR' }) };
+  const result = await service.initiatePaymentLocked({ idempotencyKey: 'retry-key', orderId: 'order-a' }, { userId: 'buyer-a' });
   assert.equal(result.checkout.orderId, 'order-provider-a');
   assert.equal(result.checkout.amount, 10000);
+});
+
+test('customer checkout rejects mock mode before reading or changing payments', async () => {
+  const { PaymentService } = load('src/modules/payment/services/payment.service.js', {
+    '../../../config/env': { env: { razorpay: { mock: true } } },
+  });
+  const service = Object.create(PaymentService.prototype);
+  await assert.rejects(service.initiatePaymentLocked({ provider: 'razorpay' }, {}), /Simulated payments are disabled/);
+});
+test('legacy simulated captured records cannot bypass the payment window as successful payments', () => {
+  const { PaymentService } = load('src/modules/payment/services/payment.service.js');
+  const service = Object.create(PaymentService.prototype);
+  for (const record of [
+    { metadata: { mock: true } },
+    { provider_order_id: 'rzp_mock_order_old' },
+    { verification_method: 'mock_auto_capture' },
+  ]) {
+    assert.throws(() => service.assertRealCheckoutPayment({ provider: 'razorpay', status: 'captured', ...record }), /simulated payment record/);
+  }
+});
+
+test('reused captured payment verifies with gateway and retries order confirmation before returning', async () => {
+  const calls = [];
+  const { PaymentService } = load('src/modules/payment/services/payment.service.js', {
+    '../dtos/payment-response': require('../src/modules/payment/dtos/payment-response'),
+    '../../../config/env': { env: { razorpay: { mock: false } } },
+    '../../../infrastructure/payments/provider-registry': { paymentProviderRegistry: { get: () => ({
+      fetchPayment: async () => { calls.push('gateway'); return { id: 'pay-a', order_id: 'rzp-order-a', status: 'captured' }; },
+    }) } },
+  });
+  const service = Object.create(PaymentService.prototype);
+  service.paymentRepository = { findByIdempotencyKey: async () => ({
+    id: 'payment-a', order_id: 'order-a', buyer_id: 'buyer-a', provider: 'razorpay', status: 'captured', amount: 100,
+  }) };
+  service.orderService = { markPaymentCaptured: async () => { calls.push('confirm-order'); } };
+  const result = await service.initiatePaymentLocked({ orderId: 'order-a' }, { userId: 'buyer-a' });
+  assert.equal(result.status, 'captured');
+  assert.deepEqual(calls, ['gateway', 'confirm-order']);
+  service.orderService.markPaymentCaptured = async () => { throw new Error('Inventory confirmation failed'); };
+  await assert.rejects(service.initiatePaymentLocked({ orderId: 'order-a' }, { userId: 'buyer-a' }), /Inventory confirmation failed/);
+});
+test('stored capture cannot confirm the order if Razorpay still reports authorization', async () => {
+  const { PaymentService } = load('src/modules/payment/services/payment.service.js', {
+    '../../../infrastructure/payments/provider-registry': { paymentProviderRegistry: { get: () => ({ fetchPayment: async () => ({ status: 'authorized' }) }) } },
+  });
+  const service = Object.create(PaymentService.prototype);
+  service.orderService = { markPaymentCaptured: async () => { throw new Error('Must not confirm'); } };
+  await assert.rejects(service.reconcileCapturedCheckout({ provider: 'razorpay', status: 'captured' }, {}), /not confirmed capture/);
 });

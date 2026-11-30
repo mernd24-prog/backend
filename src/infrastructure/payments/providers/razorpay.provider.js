@@ -172,18 +172,31 @@ class RazorpayProvider {
     };
   }
 
+  async fetchPayment(payload) {
+    if (env.razorpay.mock || !env.razorpay.live) {
+      throw new AppError("Real Razorpay verification is unavailable. Payment has not been confirmed.", 503);
+    }
+    let gatewayPayment;
+    try {
+      gatewayPayment = await getRazorpayClient().payments.fetch(payload.razorpayPaymentId);
+    } catch (error) {
+      throw this.normalizeProviderError(error, "payment lookup");
+    }
+    if (gatewayPayment.order_id !== payload.razorpayOrderId ||
+        Number(gatewayPayment.amount) !== Math.round(Number(payload.amount) * 100) ||
+        gatewayPayment.currency !== payload.currency) {
+      throw new AppError("Razorpay payment details do not match this order", 400);
+    }
+    if (!["captured", "authorized", "failed"].includes(gatewayPayment.status)) {
+      throw new AppError("Razorpay payment confirmation is pending. Check the order before paying again.", 409);
+    }
+
+    return gatewayPayment;
+  }
+
   async verifyPayment(payload) {
-    if (env.razorpay.mock) {
-      return {
-        status: PAYMENT_STATUS.CAPTURED,
-        providerPaymentId: payload.razorpayPaymentId,
-        providerOrderId: payload.razorpayOrderId,
-        verificationMethod: "mock_signature",
-        metadata: {
-          mock: true,
-          razorpaySignature: payload.razorpaySignature,
-        },
-      };
+    if (env.razorpay.mock || !env.razorpay.live) {
+      throw new AppError("Real Razorpay verification is unavailable. Payment has not been confirmed.", 503);
     }
 
     const isValid = verifyRazorpaySignature({
@@ -196,8 +209,10 @@ class RazorpayProvider {
       throw new AppError("Invalid Razorpay payment signature", 401);
     }
 
+    const gatewayPayment = await this.fetchPayment(payload);
+
     return {
-      status: PAYMENT_STATUS.CAPTURED,
+      status: gatewayPayment.status,
       providerPaymentId: payload.razorpayPaymentId,
       providerOrderId: payload.razorpayOrderId,
       verificationMethod: "signature",

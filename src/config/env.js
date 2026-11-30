@@ -98,8 +98,8 @@ const razorpayMissingKeys = findMissingConfig([
   { key: "RAZORPAY_KEY_SECRET", value: process.env.RAZORPAY_KEY_SECRET },
 ]);
 const razorpayConfigured = razorpayMissingKeys.length === 0;
-const razorpayLiveRequested = readBooleanFlag(["ENABLE_LIVE_RAZORPAY", "USE_LIVE_RAZORPAY"], isProductionMode);
-const razorpayMockEnabled = readBooleanFlag(["ENABLE_RAZORPAY_MOCK", "USE_MOCK_RAZORPAY"], !razorpayLiveRequested);
+const razorpayLiveRequested = readBooleanFlag(["ENABLE_LIVE_RAZORPAY", "USE_LIVE_RAZORPAY"], isProductionMode || razorpayConfigured);
+const razorpayMockEnabled = readBooleanFlag(["ENABLE_RAZORPAY_MOCK", "USE_MOCK_RAZORPAY"], false);
 const razorpayMode = razorpayLiveRequested && razorpayConfigured
   ? "live"
   : razorpayMockEnabled
@@ -333,7 +333,7 @@ const env = {
     mode: razorpayMode,
     liveRequested: razorpayLiveRequested,
     missingKeys: razorpayMissingKeys,
-    mockAutoCapture: readBooleanFlag(["RAZORPAY_MOCK_AUTO_CAPTURE"], true),
+    mockAutoCapture: readBooleanFlag(["RAZORPAY_MOCK_AUTO_CAPTURE"], false),
     timeoutMs: parsePositiveInteger(process.env.RAZORPAY_TIMEOUT_MS, 10000),
   },
   razorpayX: {

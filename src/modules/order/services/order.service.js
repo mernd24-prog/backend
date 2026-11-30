@@ -2235,15 +2235,15 @@ const sellerPayoutAmount = Number(
     if (!isAdmin && String(actor.userId || "") !== String(order.buyer_id || "")) {
       throw new AppError("You cannot retry payment for this order", 403);
     }
-    const confirmedUnpaid = order.status === ORDER_STATUS.CONFIRMED && order.payment_status === PAYMENT_STATUS.FAILED;
+    const confirmedUnpaid = order.status === ORDER_STATUS.CONFIRMED &&
+      [PAYMENT_STATUS.INITIATED, PAYMENT_STATUS.FAILED].includes(order.payment_status);
     if (confirmedUnpaid && await this.orderRepository.hasNonCancellableShipment(orderId)) {
       throw new AppError("Payment retry requires review because shipment handover has already started", 409);
     }
     if (![ORDER_STATUS.PENDING_PAYMENT, ORDER_STATUS.PAYMENT_FAILED].includes(order.status) && !confirmedUnpaid) {
       throw new AppError("Payment cannot be retried after the order is confirmed or closed", 409);
     }
-    if (order.payment_status === PAYMENT_STATUS.CAPTURED ||
-        (order.payment_provider === PAYMENT_PROVIDER.COD && order.payment_status === PAYMENT_STATUS.AUTHORIZED)) {
+    if ([PAYMENT_STATUS.CAPTURED, PAYMENT_STATUS.AUTHORIZED, PAYMENT_STATUS.REFUNDED, PAYMENT_STATUS.PARTIALLY_REFUNDED].includes(order.payment_status)) {
       throw new AppError("This order is already paid", 409);
     }
     if (order.payment_provider && order.payment_provider !== PAYMENT_PROVIDER.RAZORPAY) {
@@ -2274,7 +2274,7 @@ const sellerPayoutAmount = Number(
       logger.error({ orderId, error: error.message }, "Deal sale retry reserve failed"),
     );
 
-    // Repair legacy confirmed/failed orders only after ownership, payment,
+    // Repair legacy confirmed/unpaid orders only after ownership, payment,
     // shipment and stock checks. Capture can then follow the normal pending flow.
     if (confirmedUnpaid) {
       return this.orderRepository.updateStatus(orderId, ORDER_STATUS.PENDING_PAYMENT, {
