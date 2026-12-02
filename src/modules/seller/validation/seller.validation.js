@@ -71,7 +71,7 @@ const sellerOrganizationBodySchema = Joi.object({
   udyogAadhaarNumber: optionalUdyogAadhaarSchema,
   aadhaarNumber: Joi.string().pattern(aadhaarPattern).allow("", null),
   dateOfBirth: Joi.date().iso().allow("", null),
-  businessWebsite: Joi.string().uri().allow("", null),
+  businessWebsite: Joi.string().uri().max(2048).allow("", null),
   primaryContactName: Joi.string().pattern(personNamePattern).min(2).max(180),
   gstin: Joi.string().uppercase().pattern(gstPattern).allow("", null),
   gstNumber: Joi.string().uppercase().pattern(gstPattern).allow("", null),
@@ -343,7 +343,7 @@ const updateSellerProfileSchema = Joi.object({
     panNumber: Joi.string().pattern(panPattern).allow("", null),
     aadhaarNumber: Joi.string().pattern(aadhaarPattern).allow("", null),
     dateOfBirth: Joi.date().iso().allow("", null),
-    businessWebsite: Joi.string().uri().allow("", null),
+    businessWebsite: Joi.string().uri().max(2048).allow("", null),
     primaryContactName: Joi.string().pattern(personNamePattern).max(120).allow("", null),
     bankDetails: sellerOrganizationBankSchema.default({}),
     businessAddress: Joi.object({
@@ -458,7 +458,7 @@ const updateSellerBankSchema = Joi.object({
 const updateSellerMoreInfoSchema = Joi.object({
   body: Joi.object({
     description: Joi.string().max(2000).allow("", null),
-    businessWebsite: Joi.string().uri().allow("", null),
+    businessWebsite: Joi.string().uri().max(2048).allow("", null),
     primaryContactName: Joi.string().max(120).allow("", null),
     registrationNumber: Joi.string().allow("", null),
     supportEmail: Joi.string().email(),
