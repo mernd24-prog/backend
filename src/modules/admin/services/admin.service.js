@@ -1,5 +1,6 @@
 const { modulePresentation } = require("../../../shared/auth/admin-module-presentation");
 const { AppError } = require("../../../shared/errors/app-error");
+const { BankVerificationService } = require("../../seller/services/bank-verification.service");
 const { AdminRepository } = require("../repositories/admin.repository");
 const { ProductService } = require("../../product/services/product.service");
 const { TaxService } = require("../../tax/services/tax.service");
@@ -1124,6 +1125,11 @@ class AdminService {
       updatedBy: actor.userId || actor.sub || null,
     };
 
+    if (updatePayload.bankVerificationStatus === "verified" || updatePayload.goLiveStatus === "live") {
+      const verification = new BankVerificationService();
+      const destination = { ...organization, bankDetails: updatePayload.bankDetails };
+      await verification.assertOnboardingVerified(destination);
+    }
     await this.sellerOrganizationService.assertNoIdentityConflicts(updatePayload, {
       sellerId,
       organizationId: organization.id,
@@ -1226,6 +1232,11 @@ class AdminService {
   }
 
   async updateSellerBankStatus(sellerId, payload, actor = {}) {
+    if (payload.bankVerificationStatus === "verified") {
+      const organization = await this.sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
+      if (!organization) throw new AppError("Seller bank onboarding must be completed first", 409);
+      await new BankVerificationService().assertOnboardingVerified(organization);
+    }
     if (payload.bankVerificationStatus === "rejected" && !payload.bankRejectionReason) {
       throw new AppError("Bank rejection reason is required when bank verification is rejected", 400);
     }
@@ -1322,6 +1333,12 @@ class AdminService {
     if (!organization) {
       organization = await this.syncDefaultSellerOrganization(sellerId, profile, {}, actor);
       organizations = organization ? [organization] : [];
+    }
+    if (payload.goLiveStatus === "live") {
+      if (organization?.bankVerificationStatus !== "verified") {
+        throw new AppError("Approve the current bank details before going live.", 409);
+      }
+      await new BankVerificationService().assertOnboardingVerified(organization);
     }
     const organizationBackedProfile = this.sellerOrganizationService.buildSellerProfileMirror(
       profile,

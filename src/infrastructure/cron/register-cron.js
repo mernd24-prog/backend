@@ -107,6 +107,27 @@ function registerCronJobs() {
   const cancellationService = new CancellationService();
   const orderService = new OrderService();
   const referralService = new ReferralService();
+  runPeriodicJob("payment-webhook-recovery", () => {
+    const { PaymentService } = require("../../modules/payment/services/payment.service");
+    return new PaymentService().recoverWebhookEvents();
+  }, 2 * 60 * 1000);
+  runPeriodicJob("gateway-payment-status-sync", () => {
+    if (!env.razorpay.live || env.razorpay.mock) return { skipped: true };
+    const { PaymentService } = require("../../modules/payment/services/payment.service");
+    return new PaymentService().reconcilePendingGatewayOrders();
+  }, 2 * 60 * 1000);
+  runPeriodicJob("seller-bank-verification-sync", async () => {
+    const { BankVerificationService } = require("../../modules/seller/services/bank-verification.service");
+    const service = new BankVerificationService();
+    const rows = await knex("seller_bank_verifications").where("status", "pending").whereNotNull("validation_id")
+      .where("mode", "live").orderBy("updated_at", "asc").limit(25);
+    const results = [];
+    for (const row of rows) {
+      try { await service.status({ organizationId: row.organization_id }, { userId: row.seller_id }); results.push({ id: row.id, synced: true }); }
+      catch (error) { results.push({ id: row.id, error: error.message }); }
+    }
+    return results;
+  }, 2 * 60 * 1000);
 
   runPeriodicJob("order-cleanup", async () =>
     orderService.reconcileExpiredPaymentReservations({ limit: 200 }), 5 * 60 * 1000);

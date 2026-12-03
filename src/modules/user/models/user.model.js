@@ -57,6 +57,7 @@ const sellerProfileSchema = new mongoose.Schema(
       enum: ["not_submitted", "submitted", "verified", "rejected"],
       default: "not_submitted",
     },
+    bankVerification: mongoose.Schema.Types.Mixed,
     goLiveStatus: {
       type: String,
       enum: ["pending", "ready", "live", "blocked"],

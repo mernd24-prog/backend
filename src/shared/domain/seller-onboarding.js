@@ -1,4 +1,5 @@
 const { KYC_STATUS } = require("./commerce-constants");
+const { env } = require("../../config/env");
 
 const SELLER_ONBOARDING_STATUS = Object.freeze({
   INITIATED: "initiated",
@@ -210,6 +211,7 @@ function makeSellerOnboardingChecklist({
   const storedChecklist = existingChecklist || profile.onboardingChecklist || {};
   const storedKycStatus = profile.kycStatus || profile.verificationStatus;
   const kycVerificationStatus = kyc?.verification_status;
+  const bankVerification = profile.bankVerification || profile.metadata?.bankVerification;
   const missingBillingFields = getMissingBillingAddressFields(profile);
   const missingDocumentFields = getMissingDocumentFields(profile, kyc);
   const kycSubmitted =
@@ -226,7 +228,10 @@ function makeSellerOnboardingChecklist({
       kyc?.verification_status === KYC_STATUS.VERIFIED ||
       storedKycStatus === KYC_STATUS.VERIFIED,
     bankLinked:
-      profile.bankVerificationStatus !== "rejected" &&
+      ["submitted", "verified"].includes(profile.bankVerificationStatus) &&
+      bankVerification?.status === "verified" &&
+      (bankVerification.mode === "live" ||
+        (env.staticBankVerification && bankVerification.mode === "static")) &&
       hasCompleteSellerBankDetails(profile.bankDetails),
     billingAddressCompleted: missingBillingFields.length === 0,
     documentsSubmitted: missingDocumentFields.length === 0,

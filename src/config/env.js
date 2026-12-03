@@ -79,9 +79,9 @@ const emailMissingKeys = [
   ...(hasEmailFromValue(defaultFromEmail) ? [] : ["EMAIL_FROM or DEFAULT_FROM_EMAIL"]),
   ...(smtpAuthPartial
     ? findMissingConfig([
-        { key: "EMAIL_USER or SMTP_USER", value: emailUser },
-        { key: "EMAIL_PASS or SMTP_PASS", value: emailPass },
-      ])
+      { key: "EMAIL_USER or SMTP_USER", value: emailUser },
+      { key: "EMAIL_PASS or SMTP_PASS", value: emailPass },
+    ])
     : []),
 ];
 const emailConfigured = emailMissingKeys.length === 0;
@@ -351,7 +351,10 @@ const env = {
     missingKeys: razorpayXMissingKeys,
     credentialSource: razorpayXCredentialSource,
     mixedCredentialPairRecovered: razorpayXHasMixedCredentialPair,
+    timeoutMs: parsePositiveInteger(process.env.RAZORPAYX_TIMEOUT_MS, 15000),
   },
+  staticBankVerification: !isProductionMode &&
+    cleanEnvValue(process.env.BANK_VERIFICATION_MODE).toLowerCase() === "static",
   apitxt: {
     baseUrl: process.env.APITXT_BASE_URL || "",
     alertEmail: cleanEnvValue(process.env.APITXT_ALERT_EMAIL || ""),
@@ -369,16 +372,14 @@ const env = {
     smsOtpEnabled: readBooleanFlag(["APITXT_SMS_OTP_ENABLED", "ENABLE_APITXT_SMS_OTP"], false),
     smsOtpDailyLimit: parsePositiveInteger(process.env.APITXT_SMS_OTP_DAILY_LIMIT, 1),
     smsOtpChannel: process.env.APITXT_SMS_OTP_CHANNEL || process.env.APITXT_CHANNEL || "",
-    smsOtpTemplateId: cleanEnvValue(process.env.APITXT_SMS_OTP_TEMPLATE_ID || process.env.APITXT_TEMPLATE_ID || ""),
-    smsOtpTemplateName: process.env.APITXT_SMS_OTP_TEMPLATE_NAME || process.env.APITXT_TEMPLATE_NAME || "",
     smsOtpCountry: process.env.APITXT_SMS_OTP_COUNTRY || process.env.APITXT_COUNTRY || "91",
     smsOtpProjectRefId: process.env.APITXT_SMS_OTP_PROJECT_REF_ID || process.env.APITXT_PROJECT_REF_ID || "",
     whatsappOtpUrl: process.env.APITXT_WHATSAPP_OTP_URL || process.env.APITXT_SMS_OTP_URL || process.env.APITXT_OTP_URL || "https://apitxt.com/api/sendOTP",
     whatsappOtpEnabled: readBooleanFlag(["APITXT_WHATSAPP_OTP_ENABLED", "ENABLE_APITXT_WHATSAPP_OTP"], false),
     whatsappOtpDailyLimit: parsePositiveInteger(process.env.APITXT_WHATSAPP_OTP_DAILY_LIMIT, 2),
     whatsappOtpChannel: process.env.APITXT_WHATSAPP_OTP_CHANNEL || "whatsapp",
-    whatsappOtpTemplateId: process.env.APITXT_WHATSAPP_OTP_TEMPLATE_ID || process.env.APITXT_SMS_OTP_TEMPLATE_ID || process.env.APITXT_TEMPLATE_ID || "",
-    whatsappOtpTemplateName: process.env.APITXT_WHATSAPP_OTP_TEMPLATE_NAME || process.env.APITXT_SMS_OTP_TEMPLATE_NAME || process.env.APITXT_TEMPLATE_NAME || "",
+    whatsappOtpTemplateId: process.env.APITXT_WHATSAPP_OTP_TEMPLATE_ID  || "",
+    whatsappOtpTemplateName: process.env.APITXT_WHATSAPP_OTP_TEMPLATE_NAME   || process.env.APITXT_TEMPLATE_NAME || "",
     whatsappOtpCountry: process.env.APITXT_WHATSAPP_OTP_COUNTRY || process.env.APITXT_SMS_OTP_COUNTRY || process.env.APITXT_COUNTRY || "91",
     whatsappOtpProjectRefId: process.env.APITXT_WHATSAPP_OTP_PROJECT_REF_ID || process.env.APITXT_SMS_OTP_PROJECT_REF_ID || process.env.APITXT_PROJECT_REF_ID || "",
     providerDailyLimit: parsePositiveInteger(process.env.APITXT_PROVIDER_DAILY_LIMIT, 1),
@@ -388,14 +389,11 @@ const env = {
     verifyAadhaar: readBooleanFlag(["APITXT_AADHAAR_ENABLED", "APITXT_VERIFY_AADHAAR"], false),
     verifyPan: readBooleanFlag(["APITXT_PAN_ENABLED", "APITXT_VERIFY_PAN"], false),
     verifyGst: readBooleanFlag(["APITXT_GST_ENABLED", "APITXT_VERIFY_GST"], false),
-    verifyBank: readBooleanFlag(["APITXT_BANK_VERIFY_ENABLED"], false),
-    verifyDrivingLicense: readBooleanFlag(["APITXT_DRIVING_LICENSE_VERIFY_ENABLED"], false),
+    verifyBank: readBooleanFlag(["APITXT_BANK_VERIFY_ENABLED"], true),
     smsOtpConfigured: isConfiguredValue(
       process.env.APITXT_AUTH_KEY || process.env.APITXT_API_KEY,
     ),
-    smsOtpUsesDefaultTemplate: !isConfiguredValue(
-      process.env.APITXT_SMS_OTP_TEMPLATE_ID || process.env.APITXT_TEMPLATE_ID,
-    ),
+
   },
   sms: {
     provider: String(process.env.SMS_PROVIDER || "apitxt").trim().toLowerCase(),
@@ -546,6 +544,7 @@ const env = {
 function assertProductionEnvironment() {
   if (!isProductionMode) return;
   const errors = [];
+  if (cleanEnvValue(process.env.BANK_VERIFICATION_MODE).toLowerCase() === "static") errors.push("Static bank verification is forbidden in production");
   const accessSecret = cleanEnvValue(process.env.JWT_ACCESS_SECRET);
   const refreshSecret = cleanEnvValue(process.env.JWT_REFRESH_SECRET);
   if (accessSecret.length < 32 || accessSecret === "access-secret") errors.push("JWT_ACCESS_SECRET must be a unique secret of at least 32 characters");
@@ -563,6 +562,10 @@ function assertProductionEnvironment() {
   }
   if (env.upload.localStorageEnabled) errors.push("Local upload storage is not supported in production; configure Cloudinary");
   if (env.razorpay.live && !env.razorpay.webhookSecret) errors.push("RAZORPAY_WEBHOOK_SECRET is required for live Razorpay");
+  if (env.razorpay.live && !String(env.razorpay.keyId).startsWith("rzp_live_")) errors.push("Production Razorpay checkout requires a live key");
+  if (env.razorpay.mock || env.razorpayX.mock) errors.push("Mock payments and payouts are forbidden in production");
+  if (env.razorpayX.live && !env.razorpayX.webhookSecret) errors.push("RAZORPAYX_WEBHOOK_SECRET is required for live payouts");
+  if (env.razorpayX.live && !String(env.razorpayX.keyId).startsWith("rzp_live_")) errors.push("Live RazorpayX payouts require a live key");
   if (errors.length) {
     const error = new Error(`Invalid production environment:\n- ${errors.join("\n- ")}`);
     error.code = "INVALID_PRODUCTION_ENVIRONMENT";

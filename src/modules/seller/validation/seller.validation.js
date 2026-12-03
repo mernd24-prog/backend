@@ -36,6 +36,7 @@ const optionalUdyogAadhaarSchema = Joi.string()
   .allow(null);
 const ifscPattern = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 const bankAccountPattern = /^[0-9]{9,18}$/;
+const bankHolderNamePattern = /^[A-Za-z0-9][A-Za-z0-9 .,&'()/-]{1,179}$/;
 const indianPostalCodePattern = /^[1-9][0-9]{5}$/;
 const addressLinePattern = /^(?=.*\p{L})[\p{L}\p{N}][\p{L}\p{N} ,.'#()/\-]*$/u;
 const optionalAddressLinePattern = /^(?=.*\p{L})[\p{L}\p{N} ,.'#()/\-]+$/u;
@@ -50,7 +51,7 @@ const sellerOrganizationAddressSchema = Joi.object({
 });
 
 const sellerOrganizationBankSchema = Joi.object({
-  accountHolderName: Joi.string().pattern(personNamePattern).allow("", null),
+  accountHolderName: Joi.string().trim().pattern(bankHolderNamePattern).allow("", null),
   accountNumber: Joi.string().pattern(bankAccountPattern).allow("", null),
   ifscCode: Joi.string().uppercase().pattern(ifscPattern).allow("", null),
   bankName: Joi.string().pattern(bankNamePattern).allow("", null),
@@ -116,7 +117,7 @@ const createSellerOrganizationSchema = Joi.object({
 });
 
 const updateSellerOrganizationSchema = Joi.object({
-  body: sellerOrganizationBodySchema.min(1).required(),
+  body: sellerOrganizationBodySchema.prefs({ noDefaults: true }).min(1).required(),
   query: Joi.object({}).required(),
   params: Joi.object({
     organizationId: Joi.string().guid({ version: "uuidv4" }).required(),
@@ -330,6 +331,7 @@ const reviewSellerKycSchema = Joi.object({
 
 const updateSellerProfileSchema = Joi.object({
   body: Joi.object({
+    organizationId: Joi.string().guid({ version: "uuidv4" }),
     submitOnboarding: Joi.boolean(),
     displayName: Joi.string().pattern(businessNamePattern).min(2).max(120).allow("", null),
     businessName: Joi.string().pattern(businessNamePattern).min(2).max(160).allow("", null),
@@ -445,14 +447,40 @@ const updateSellerAddressSchema = Joi.object({
 
 const updateSellerBankSchema = Joi.object({
   body: Joi.object({
-    accountHolderName: Joi.string().required(),
-    accountNumber: Joi.string().required(),
+    accountHolderName: Joi.string().trim().pattern(bankHolderNamePattern).required(),
+    accountNumber: Joi.string().trim().pattern(bankAccountPattern).invalid("000000000", "0000000000").required(),
     ifscCode: Joi.string().uppercase().pattern(ifscPattern).required(),
-    bankName: Joi.string().required(),
+    bankName: Joi.string().pattern(bankNamePattern).required(),
     branchName: Joi.string().allow("", null),
   }).required(),
   query: Joi.object({}).required(),
   params: Joi.object({}).required(),
+});
+
+const verifySellerBankSchema = Joi.object({
+  body: Joi.object({
+    organizationId: Joi.string().guid({ version: "uuidv4" }),
+    accountNumberConfirmation: Joi.string().pattern(bankAccountPattern).required(),
+  }).required(),
+  query: Joi.object({}).required(), params: Joi.object({}).required(),
+});
+const manualSellerBankSchema = Joi.object({
+  body: Joi.object({ organizationId: Joi.string().guid({ version: "uuidv4" }) }).required(),
+  query: Joi.object({}).required(), params: Joi.object({}).required(),
+});
+const sellerBankStatusSchema = Joi.object({
+  body: Joi.object({ organizationId: Joi.string().guid({ version: "uuidv4" }), bankDetails: sellerOrganizationBankSchema }).required(),
+  query: Joi.object({}).required(), params: Joi.object({}).required(),
+});
+const reviewSellerBankSchema = Joi.object({
+  body: Joi.object({ organizationId: Joi.string().guid({ version: "uuidv4" }).required(),
+    validationId: Joi.string().pattern(/^fav_[a-zA-Z0-9]+$/),
+    contactId: Joi.string().pattern(/^cont_[a-zA-Z0-9]+$/).when("action", { is: "recover_contact", then: Joi.required() }),
+    fundAccountId: Joi.string().pattern(/^fa_[a-zA-Z0-9]+$/).when("action", { is: "recover_fund_account", then: Joi.required() }),
+    action: Joi.string().valid("sync", "approve_name_mismatch", "manual_approve", "recover_contact", "recover_fund_account", "reset_attempts").required(),
+    note: Joi.string().trim().min(10).max(2000).when("action", { is: Joi.valid("approve_name_mismatch", "manual_approve", "recover_contact", "recover_fund_account", "reset_attempts"), then: Joi.required() }),
+  }).required(),
+  query: Joi.object({}).required(), params: Joi.object({ sellerId: Joi.string().required() }).required(),
 });
 
 const updateSellerMoreInfoSchema = Joi.object({
@@ -622,6 +650,10 @@ module.exports = {
   updateSellerChargeSettingsSchema,
   updateSellerAddressSchema,
   updateSellerBankSchema,
+  verifySellerBankSchema,
+  manualSellerBankSchema,
+  sellerBankStatusSchema,
+  reviewSellerBankSchema,
   updateSellerMoreInfoSchema,
   sellerDashboardSchema,
   sellerWebStatusSchema,

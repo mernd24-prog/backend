@@ -62,6 +62,9 @@ class RazorpayXPayoutProvider {
         logger.error({ err: error, provider: "razorpayx", method, path }, "RazorpayX API request errored");
         reject(error);
       });
+      req.setTimeout(env.razorpayX.timeoutMs || 15000, () => {
+        req.destroy(new AppError("RazorpayX response timed out. Reconcile the existing request before retrying.", 504));
+      });
       if (payload) req.write(payload);
       req.end();
     });
@@ -93,9 +96,7 @@ class RazorpayXPayoutProvider {
     }
     logger.warn({
       contactId,
-      accountHolderName,
       accountNumberLast4: String(accountNumber || "").slice(-4),
-      ifsc,
     }, "Creating RazorpayX fund account for seller payout");
     return this.request("/v1/fund_accounts", "POST", {
       contact_id: contactId,
@@ -106,6 +107,22 @@ class RazorpayXPayoutProvider {
         account_number: accountNumber,
       },
     });
+  }
+
+  async fetchContact(contactId) {
+    this.assertModeMatchesKey();
+    if (!/^cont_[a-zA-Z0-9]+$/.test(contactId || "") || env.razorpayX.mock || !env.razorpayX.enabled || this.isTestModeKey()) {
+      throw new AppError("A real live contact reference is required for reconciliation.", 400);
+    }
+    return this.request(`/v1/contacts/${encodeURIComponent(contactId)}`);
+  }
+
+  async fetchFundAccount(fundAccountId) {
+    this.assertModeMatchesKey();
+    if (!/^fa_[a-zA-Z0-9]+$/.test(fundAccountId || "") || env.razorpayX.mock || !env.razorpayX.enabled || this.isTestModeKey()) {
+      throw new AppError("A real live fund account reference is required for reconciliation.", 400);
+    }
+    return this.request(`/v1/fund_accounts/${encodeURIComponent(fundAccountId)}`);
   }
 
   async validateFundAccount({ fundAccountId, referenceId, amount = 100, currency = "INR", notes = {} }) {
@@ -153,6 +170,7 @@ class RazorpayXPayoutProvider {
     this.assertModeMatchesKey();
     if (!fundAccountId) throw new AppError("RazorpayX fund account is required", 400);
     if (Number(amount || 0) <= 0) throw new AppError("Payout amount must be greater than zero", 400);
+    if (!idempotencyKey) throw new AppError("A persisted payout idempotency key is required", 400);
     if (env.razorpayX.mock || !env.razorpayX.enabled) {
       return {
         id: this.mockId("pout"),
@@ -189,7 +207,7 @@ class RazorpayXPayoutProvider {
     this.assertModeMatchesKey();
     if (!payoutId) throw new AppError("RazorpayX payout ID is required", 400);
     if (env.razorpayX.mock || !env.razorpayX.enabled || String(payoutId).includes("_mock_")) {
-      return { id: payoutId, status: "processed", mock: true };
+      throw new AppError("Real payout status lookup is unavailable; this transfer cannot be marked processed", 503);
     }
     logger.warn({ payoutId }, "Fetching RazorpayX payout status");
     return this.request(`/v1/payouts/${encodeURIComponent(payoutId)}`, "GET");

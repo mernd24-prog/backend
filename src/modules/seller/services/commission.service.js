@@ -18,6 +18,8 @@ const { env } = require("../../../config/env");
 const { sendMail } = require("../../../infrastructure/mail/mailer");
 const { renderEmailTemplate } = require("../../notification/services/email-template-catalog");
 const { RazorpayXPayoutProvider } = require("../../../infrastructure/payouts/providers/razorpayx.provider");
+const { BankVerificationService } = require("./bank-verification.service");
+const { BankVerificationRepository } = require("../repositories/bank-verification.repository");
 const { WalletService } = require("../../wallet/services/wallet.service");
 const {
   calculateInclusiveShippingTax,
@@ -464,176 +466,31 @@ class SellerCommissionService {
     };
   }
 
-  async ensureRazorpayXFundAccount(payout = {}, seller = {}, organization = {}, bank = {}, payoutProfile = null, actor = {}) {
-    const existingProfile = payoutProfile || await this.findSellerPayoutProfile(payout.seller_id, payout.organization_id || null);
-    const profileMetadata = this.parseJson(existingProfile?.metadata, {});
-    const cached = profileMetadata.razorpayX || {};
-    const fingerprint = this.bankFingerprint(bank);
-    if (
-      cached.bankFingerprint === fingerprint &&
-      cached.mode === env.razorpayX.mode &&
-      cached.contactId &&
-      cached.fundAccountId &&
-      cached.validationId &&
-      cached.validationStatus !== "completed"
-    ) {
-      const validation = await this.razorpayXProvider.fetchFundAccountValidation(cached.validationId);
-      const validationStatus = String(validation.status || cached.validationStatus || "created").toLowerCase();
-      const validationMetadata = {
-        ...profileMetadata,
-        razorpayX: {
-          ...cached,
-          mode: env.razorpayX.mode,
-          validationStatus,
-          validatedAt: validationStatus === "completed" ? new Date().toISOString() : cached.validatedAt || null,
-          validation,
-          updatedAt: new Date().toISOString(),
-          updatedBy: actor?.userId || actor?.sub || null,
-        },
-      };
-      await knex("seller_payout_profiles")
-        .where("id", existingProfile.id)
-        .update({
-          bank_verification_status: validationStatus === "completed" ? "verified" : validationStatus,
-          metadata: this.jsonb(validationMetadata),
-          updated_at: knex.fn.now(),
-        });
-      if (validationStatus === "completed") {
-        return {
-          contactId: cached.contactId,
-          fundAccountId: cached.fundAccountId,
-          validation,
-          reused: true,
-        };
-      }
-      const reason = this.getRazorpayXValidationFailureReason(validation);
-      throw new AppError(
-        validationStatus === "failed"
-          ? `Seller bank account validation failed: ${reason}`
-          : "Seller bank account validation is still pending. Retry the payout after RazorpayX confirms the fund account.",
-        409,
-      );
+  async ensureRazorpayXFundAccount(payout = {}) {
+    if (!payout.organization_id) throw new AppError("A seller business organization is required for bank payouts", 409);
+    const verification = new BankVerificationService({ provider: this.razorpayXProvider });
+    const { organization } = await verification.context({ userId: payout.seller_id }, payout.organization_id);
+    if (!["approved", "active"].includes(organization.approvalStatus) || organization.kycStatus !== "verified" || organization.goLiveStatus !== "live") {
+      throw new AppError("The seller business must be approved and live before a new bank payout can start", 409);
     }
-    if (
-      cached.bankFingerprint === fingerprint &&
-      cached.mode === env.razorpayX.mode &&
-      cached.contactId &&
-      cached.fundAccountId &&
-      cached.validationStatus === "completed"
-    ) {
-      return {
-        contactId: cached.contactId,
-        fundAccountId: cached.fundAccountId,
-        validation: cached.validation || { status: "completed" },
-        reused: true,
-      };
+    if (organization.metadata?.bankVerification?.mode === "static") {
+      throw new AppError("Complete live bank verification and admin approval before starting bank payouts.", 409);
     }
-
-    const organizationSnapshot = this.parseJson(payout.organization_snapshot, {});
-    const sellerName = this.sanitizeRazorpayXName(
-      organization?.legal_business_name ||
-        organization?.store_display_name ||
-        organizationSnapshot.legalBusinessName ||
-        organizationSnapshot.storeDisplayName ||
-        seller?.profile?.name ||
-        seller?.name ||
-        seller?.email ||
-        payout.seller_id,
-      "Seller",
-    );
-    const accountHolderName = this.sanitizeRazorpayXName(bank.accountHolderName, sellerName);
-    const contact = await this.razorpayXProvider.createContact({
-      name: sellerName,
-      email: seller?.email || organization?.support_email || undefined,
-      contact: seller?.phone || organization?.support_phone || undefined,
-      referenceId: String(payout.seller_id),
-      notes: { sellerId: String(payout.seller_id), organizationId: payout.organization_id || "" },
-    });
-    const fundAccount = await this.razorpayXProvider.createFundAccount({
-      contactId: contact.id,
-      accountHolderName,
-      accountNumber: bank.accountNumber,
-      ifsc: bank.ifscCode,
-      notes: { sellerId: String(payout.seller_id), organizationId: payout.organization_id || "" },
-    });
-    const validation = await this.razorpayXProvider.validateFundAccount({
-      fundAccountId: fundAccount.id,
-      referenceId: `fav_${String(payout.id).slice(0, 32)}`,
-      notes: { sellerPayoutId: payout.id, sellerId: String(payout.seller_id) },
-    });
-    const validationStatus = String(validation.status || "created").toLowerCase();
-    const validationMetadata = {
-      ...profileMetadata,
-      razorpayX: {
-        bankFingerprint: fingerprint,
-        mode: env.razorpayX.mode,
-        contactId: contact.id,
-        fundAccountId: fundAccount.id,
-        validationId: validation.id || null,
-        validationStatus,
-        validatedAt: validationStatus === "completed" ? new Date().toISOString() : null,
-        validation,
-        updatedAt: new Date().toISOString(),
-        updatedBy: actor?.userId || actor?.sub || null,
-      },
-    };
-    if (existingProfile?.id) {
-      await knex("seller_payout_profiles")
-        .where("id", existingProfile.id)
-        .update({
-          bank_verification_status: validationStatus === "completed" ? "verified" : validationStatus,
-          metadata: this.jsonb(validationMetadata),
-          updated_at: knex.fn.now(),
-        });
-    } else {
-      await knex("seller_payout_profiles")
-        .insert({
-          id: uuidv4(),
-          seller_id: payout.seller_id,
-          organization_id: payout.organization_id || null,
-          payout_destination: "razorpayx",
-          bank_details: this.jsonb({}),
-          bank_verification_status: validationStatus === "completed" ? "verified" : validationStatus,
-          metadata: this.jsonb(validationMetadata),
-          created_at: knex.fn.now(),
-          updated_at: knex.fn.now(),
-        })
-        .catch((error) => {
-          if (error?.code !== "23505") throw error;
-        });
-    }
-    if (validationStatus !== "completed") {
-      const reason = this.getRazorpayXValidationFailureReason(validation);
-      logger.warn({
-        payoutId: payout.id,
-        sellerId: payout.seller_id,
-        organizationId: payout.organization_id || null,
-        fundAccountId: fundAccount.id,
-        validationId: validation.id || null,
-        validationStatus,
-        reason,
-      }, "RazorpayX fund account validation did not complete");
-      throw new AppError(
-        validationStatus === "failed"
-          ? `Seller bank account validation failed: ${reason}`
-          : "Seller bank account validation is still pending. Retry the payout after RazorpayX confirms the fund account.",
-        409,
-      );
-    }
-    return {
-      contactId: contact.id,
-      fundAccountId: fundAccount.id,
-      validation,
-      reused: false,
-    };
+    const record = await verification.assertVerified(organization);
+    return { contactId: record.contact_id, fundAccountId: record.fund_account_id,
+      validation: { id: record.validation_id, status: "completed", verifiedAt: record.verified_at }, reused: true };
   }
 
   async initiateRazorpayXPayout(payoutId, options = {}) {
+    return new BankVerificationRepository().withLock(`payout:${payoutId}`, () => this.initiateRazorpayXPayoutLocked(payoutId, options));
+  }
+
+  async initiateRazorpayXPayoutLocked(payoutId, options = {}) {
     let payout = await knex("seller_payouts").where("id", payoutId).first();
     if (!payout) throw new AppError("Payout not found", 404);
     if (payout.status === "completed") return payout;
     await this.assertPayoutHasNoLegacyDealPayments(payoutId);
-    if (["pending", "on_hold"].includes(payout.status)) {
+    if (["pending", "on_hold", "approved"].includes(payout.status)) {
       const metadata = {
         ...this.parseJson(payout.metadata, {}),
         approvedBy: options.actor?.userId || options.actor?.sub || null,
@@ -662,10 +519,16 @@ class SellerCommissionService {
 
     const metadata = this.parseJson(payout.metadata, {});
     if (metadata.razorpayX?.payoutId) return payout;
-    const { seller, organization, bank, payoutProfile } = await this.resolvePayoutBankDetails(payout);
+    const savedRequest = metadata.razorpayX?.request;
+    if (savedRequest && metadata.razorpayX.mode !== env.razorpayX.mode) throw new AppError("The saved payout belongs to a different provider mode. Reconcile it before continuing.", 409);
+    const { seller, organization, bank, payoutProfile } = savedRequest
+      ? { bank: metadata.razorpayX.bank || {} }
+      : await this.resolvePayoutBankDetails(payout);
     let fundAccountContext;
     try {
-      fundAccountContext = await this.ensureRazorpayXFundAccount(
+      fundAccountContext = savedRequest
+        ? { contactId: metadata.razorpayX.contactId, fundAccountId: savedRequest.fundAccountId, validation: metadata.razorpayX.fundAccountValidation }
+        : await this.ensureRazorpayXFundAccount(
         payout,
         seller,
         organization,
@@ -697,18 +560,25 @@ class SellerCommissionService {
     }
     const payoutMetadata = await knex("seller_payouts").where("id", payoutId).first();
     const latestMetadata = this.parseJson(payoutMetadata?.metadata, metadata);
-    const idempotencyKey = latestMetadata.razorpayX?.idempotencyKey || uuidv4();
+    const idempotencyKey = latestMetadata.razorpayX?.idempotencyKey || payout.id;
+    const request = savedRequest || {
+      fundAccountId: fundAccountContext.fundAccountId, amount: payout.net_amount,
+      currency: payout.currency || "INR", referenceId: payout.id, narration: "Seller payout",
+      notes: { sellerPayoutId: payout.id, sellerId: String(payout.seller_id) }, idempotencyKey,
+    };
+    latestMetadata.razorpayX = { ...(latestMetadata.razorpayX || {}), idempotencyKey, request,
+      contactId: fundAccountContext.contactId, fundAccountId: fundAccountContext.fundAccountId,
+      fundAccountValidation: fundAccountContext.validation, status: "submitting", mode: env.razorpayX.mode,
+      bank: savedRequest ? metadata.razorpayX.bank : { accountHolderName: bank.accountHolderName,
+        accountNumberLast4: String(bank.accountNumber || "").slice(-4), ifscCode: bank.ifscCode, bankName: bank.bankName },
+    };
+    const submissionClaim = await knex("seller_payouts").where("id", payoutId).whereIn("status", ["processing", "approved"])
+      .where("net_amount", payout.net_amount).update({ payment_method: "razorpayx",
+      metadata: this.jsonb(latestMetadata), updated_at: knex.fn.now() });
+    if (!submissionClaim) throw new AppError("The payout changed before submission. Reload and review it before continuing.", 409);
     let providerPayout;
     try {
-      providerPayout = await this.razorpayXProvider.createPayout({
-        fundAccountId: fundAccountContext.fundAccountId,
-        amount: payout.net_amount,
-        currency: payout.currency || "INR",
-        referenceId: payout.id,
-        narration: "Seller payout",
-        notes: { sellerPayoutId: payout.id, sellerId: String(payout.seller_id) },
-        idempotencyKey,
-      });
+      providerPayout = await this.razorpayXProvider.createPayout(request);
     } catch (error) {
       await knex("seller_payouts")
         .where("id", payoutId)
@@ -733,6 +603,7 @@ class SellerCommissionService {
         });
       throw error;
     }
+    if (!providerPayout?.id) throw new AppError("RazorpayX payout response is incomplete. Resume the saved attempt instead of creating a new one.", 503);
     const providerStatus = String(providerPayout.status || "processing").toLowerCase();
     const providerFailureReason = this.getRazorpayXFailureReason(providerPayout, providerStatus);
     const providerReversalId = this.getRazorpayXReversalId(providerPayout);
@@ -744,6 +615,7 @@ class SellerCommissionService {
       payoutId: providerPayout.id,
       status: providerStatus,
       idempotencyKey,
+      request,
       failureReason: ["failed", "rejected", "cancelled", "reversed"].includes(providerStatus) ? providerFailureReason : null,
       reversalId: providerReversalId,
       fundAccountValidation: fundAccountContext.validation,
@@ -751,7 +623,7 @@ class SellerCommissionService {
       initiatedBy: options.actor?.userId || options.actor?.sub || null,
       bank: {
         accountHolderName: bank.accountHolderName,
-        accountNumberLast4: String(bank.accountNumber).slice(-4),
+        accountNumberLast4: String(bank.accountNumber || bank.accountNumberLast4 || "").slice(-4),
         ifscCode: bank.ifscCode,
         bankName: bank.bankName,
       },
@@ -767,7 +639,7 @@ class SellerCommissionService {
       failureReason: providerMeta.failureReason,
       amount: payout.net_amount,
       bankName: bank.bankName,
-      accountNumberLast4: String(bank.accountNumber).slice(-4),
+      accountNumberLast4: String(bank.accountNumber || bank.accountNumberLast4 || "").slice(-4),
     }, "RazorpayX seller payout created");
     if (["processed", "completed"].includes(providerStatus)) {
       await knex("seller_payouts").where("id", payoutId).update({
@@ -813,10 +685,32 @@ class SellerCommissionService {
     if (!providerPayoutId) throw new AppError("RazorpayX payout ID is missing", 400);
     const payout = await knex("seller_payouts")
       .where("payment_reference", providerPayoutId)
+      .orWhere((builder) => {
+        const reference = entity.notes?.sellerPayoutId || entity.reference_id;
+        if (/^[0-9a-f-]{36}$/i.test(String(reference || ""))) builder.where("id", reference).where("payment_method", "razorpayx");
+        else builder.whereRaw("false");
+      })
       .orWhereRaw("COALESCE(metadata, '{}'::jsonb) #>> '{razorpayX,payoutId}' = ?", [providerPayoutId])
       .first();
     if (!payout) return { acknowledged: true, ignored: true };
-    const providerStatus = String(entity.status || eventType.split(".")[1] || "processing").toLowerCase();
+    return new BankVerificationRepository().withLock(`payout:${payout.id}`, async () => {
+      const current = await knex("seller_payouts").where({ id: payout.id }).first();
+      if (!current) return { acknowledged: true, ignored: true };
+      return this.applyRazorpayXPayoutStatus(current, entity, eventType, actor);
+    });
+  }
+
+  async applyRazorpayXPayoutStatus(payout, entity, eventType, actor) {
+    const providerPayoutId = entity.id;
+    entity = await this.razorpayXProvider.fetchPayout(providerPayoutId);
+    if (entity.id !== providerPayoutId) throw new AppError("Provider payout reference mismatch", 409);
+    const savedTransfer = this.parseJson(payout.metadata, {}).razorpayX?.request;
+    if (savedTransfer && (Number(entity.amount) !== Math.round(Number(savedTransfer.amount) * 100) || entity.fund_account_id !== savedTransfer.fundAccountId || entity.currency !== savedTransfer.currency)) {
+      throw new AppError("Provider transfer details do not match the saved payout. Finance review is required.", 409);
+    }
+    const providerStatus = String(entity.status || "processing").toLowerCase();
+    if (payout.status === "completed" && !["processed", "completed", "reversed"].includes(providerStatus)) return payout;
+    if (["failed", "cancelled"].includes(payout.status) && !["reversed", "failed", "rejected", "cancelled"].includes(providerStatus)) return payout;
     const failureReason = this.getRazorpayXFailureReason(entity, providerStatus);
     const reversalId = this.getRazorpayXReversalId(entity);
     const metadata = {
@@ -851,6 +745,8 @@ class SellerCommissionService {
     });
     if (["processed", "completed"].includes(providerStatus)) {
       if (payout.status === "completed") return { ...payout, metadata, status: "completed" };
+      await knex("seller_payouts").where("id", payout.id).whereIn("status", ["pending", "approved", "processing", "on_hold"])
+        .update({ status: "processing", updated_at: knex.fn.now() });
       return this.processPayout(payout.id, providerPayoutId, {
         paymentMethod: "razorpayx",
         notes: "RazorpayX payout confirmed by webhook",
@@ -883,11 +779,15 @@ class SellerCommissionService {
     const payout = await knex("seller_payouts").where("id", payoutId).first();
     if (!payout) throw new AppError("Payout not found", 404);
     const metadata = this.parseJson(payout.metadata, {});
+    if (metadata.razorpayX?.mode && metadata.razorpayX.mode !== env.razorpayX.mode) throw new AppError("This payout belongs to a different provider mode", 409);
     const providerPayoutId = payout.payment_reference || metadata.razorpayX?.payoutId;
     if (String(payout.payment_method || "").toLowerCase() !== "razorpayx" && !providerPayoutId) {
       throw new AppError("This payout was not initiated through RazorpayX", 409);
     }
     if (!providerPayoutId) {
+      if (metadata.razorpayX?.request && metadata.razorpayX.mode === env.razorpayX.mode) {
+        return this.initiateRazorpayXPayout(payoutId, { actor, paymentMethod: "razorpayx" });
+      }
       throw new AppError("RazorpayX provider payout ID is missing. Start payout first.", 409);
     }
     if (!env.razorpayX.enabled) {
@@ -914,7 +814,7 @@ class SellerCommissionService {
     }
     const limit = Math.min(Math.max(Number(options.limit || 50), 1), 100);
     const rows = await knex("seller_payouts")
-      .where("status", "processing")
+      .whereIn("status", ["processing", "on_hold"])
       .andWhere((builder) => {
         builder
           .whereRaw("LOWER(COALESCE(payment_method, '')) = 'razorpayx'")
@@ -959,6 +859,10 @@ class SellerCommissionService {
   }
 
   async completeSellerWalletPayout(payoutId, options = {}) {
+    return new BankVerificationRepository().withLock(`payout:${payoutId}`, () => this.completeSellerWalletPayoutLocked(payoutId, options));
+  }
+
+  async completeSellerWalletPayoutLocked(payoutId, options = {}) {
     const payout = await knex("seller_payouts").where("id", payoutId).first();
     if (!payout) throw new AppError("Payout not found", 404);
     if (payout.status === "completed") return payout;
@@ -967,6 +871,7 @@ class SellerCommissionService {
       throw new AppError(`Seller wallet payout cannot be completed from ${payout.status}`, 409);
     }
     const metadata = this.parseJson(payout.metadata, {});
+    if (metadata.razorpayX?.idempotencyKey) throw new AppError("Reconcile the existing bank transfer before wallet credit", 409);
     const walletReference = `seller_payout:${payoutId}`;
     await this.walletService.credit(payout.seller_id, Number(payout.net_amount || 0), {
       referenceType: "seller_payout",
@@ -1010,6 +915,10 @@ class SellerCommissionService {
       commerceSettings,
     );
     const paymentMethod = options.paymentMethod || payout.payment_method || preference.destination;
+    const existingTransfer = this.parseJson(payout.metadata, {}).razorpayX;
+    if (existingTransfer?.idempotencyKey && !this.isRazorpayXRequested(paymentMethod)) {
+      throw new AppError("An existing RazorpayX attempt must be reconciled before changing payout method", 409);
+    }
     if (this.isSellerWalletRequested(paymentMethod)) {
       if (["pending", "on_hold", "approved"].includes(payout.status)) {
         await knex("seller_payouts").where("id", payoutId).update({
@@ -3021,6 +2930,14 @@ gstTcsAmount,
       if (payout.status === "completed") {
         return payout; // idempotent
       }
+      const transfer = this.parseJson(payout.metadata, {}).razorpayX;
+      if (transfer?.request && Number(transfer.request.amount) !== Number(payout.net_amount)) throw new AppError("The payout amount differs from its submitted transfer. Finance reconciliation is required.", 409);
+      if ((transfer?.idempotencyKey || transfer?.payoutId) && (options.paymentMethod !== "razorpayx" || paymentReference !== transfer.payoutId || !["processed", "completed"].includes(transfer.status))) {
+        throw new AppError("RazorpayX must confirm this transfer before payout completion", 409);
+      }
+      if (!this.isRazorpayXRequested(options.paymentMethod || payout.payment_method) && !this.isSellerWalletRequested(options.paymentMethod || payout.payment_method) && (!String(paymentReference || "").trim() || String(paymentReference).startsWith("manual_"))) {
+        throw new AppError("An actual bank transfer reference is required for manual completion", 400);
+      }
 
       if (payout.status !== "processing") {
         throw new AppError(`Payout cannot be completed from ${payout.status}`, 409);
@@ -3189,6 +3106,15 @@ gstTcsAmount,
     return knex.transaction(async (trx) => {
       const payout = await trx("seller_payouts").where("id", payoutId).first().forUpdate();
       if (!payout) throw new AppError("Payout not found", 404);
+      const transfer = this.parseJson(payout.metadata, {}).razorpayX;
+      if (payout.status === "failed" && options.providerStatus) return payout;
+      if ((transfer?.idempotencyKey || transfer?.payoutId) && !options.providerStatus) throw new AppError("Sync the existing RazorpayX transfer instead of failing it locally", 409);
+      if ((transfer?.idempotencyKey || transfer?.payoutId) && options.providerStatus && !this.isRazorpayXReplacementSafe(options.providerStatus)) {
+        const [held] = await trx("seller_payouts").where("id", payoutId).update({ status: "on_hold",
+          metadata: this.jsonb({ ...this.parseJson(payout.metadata, {}), holdReason: "Provider failure is awaiting confirmed reversal. Earnings remain reserved.",
+            providerStatus: options.providerStatus }), updated_at: trx.fn.now() }).returning("*");
+        return held;
+      }
       if (payout.status === "completed" && options.allowCompleted !== true) {
         throw new AppError("Completed payouts cannot be failed", 409);
       }
@@ -3278,8 +3204,8 @@ gstTcsAmount,
       // locally: RazorpayX may still credit the seller. The provider must first
       // report a terminal, safe-to-replace state through webhook/sync.
       if (
-        this.isRazorpayXRequested(payout.payment_method) &&
-        providerPayoutId &&
+        (this.isRazorpayXRequested(payout.payment_method) || currentMetadata.razorpayX?.idempotencyKey) &&
+        (providerPayoutId || currentMetadata.razorpayX?.idempotencyKey) &&
         !this.isRazorpayXReplacementSafe(providerStatus)
       ) {
         throw new AppError(
@@ -3337,6 +3263,9 @@ gstTcsAmount,
     const updated = await knex.transaction(async (trx) => {
       const payout = await trx("seller_payouts").where("id", payoutId).first().forUpdate();
       if (!payout) throw new AppError("Payout not found", 404);
+      if (this.parseJson(payout.metadata, {}).razorpayX?.idempotencyKey && options.paymentMethod && !this.isRazorpayXRequested(options.paymentMethod)) {
+        throw new AppError("The existing bank transfer must be reconciled before changing payout method", 409);
+      }
       if (payout.status === "processing" && shouldStartTransfer) {
         return payout;
       }
@@ -3405,6 +3334,8 @@ gstTcsAmount,
       if (!payout) throw new AppError("Payout not found", 404);
       if (payout.status !== "on_hold") throw new AppError(`Payout is not on hold`, 409);
 
+      if (this.parseJson(payout.metadata, {}).razorpayX?.idempotencyKey) throw new AppError("Resume or sync the existing bank transfer instead of releasing its reservation", 409);
+
       const nextStatus = options.approve === true ? "processing" : "pending";
       const [updated] = await trx("seller_payouts")
         .where("id", payoutId)
@@ -3467,7 +3398,10 @@ gstTcsAmount,
     const paymentMethod = options.paymentMethod || payout.payment_method || null;
     const providerPayoutId =
       payout.payment_reference || payoutMetadata.razorpayX?.payoutId || null;
-    if (this.isRazorpayXRequested(paymentMethod) && providerPayoutId) {
+    if (payoutMetadata.razorpayX?.idempotencyKey && !providerPayoutId) {
+      throw new AppError("The original bank transfer outcome is uncertain. Resume or reconcile it before creating a replacement.", 409);
+    }
+    if ((this.isRazorpayXRequested(payout.payment_method) || payoutMetadata.razorpayX?.payoutId || payoutMetadata.razorpayX?.idempotencyKey) && providerPayoutId) {
       if (!env.razorpayX.enabled) {
         throw new AppError(
           "RazorpayX status must be reconciled before retry, but RazorpayX is disabled.",
@@ -5271,9 +5205,12 @@ gstTcsAmount,
 
         // Completed commission/payout rows are accounting records and must be
         // immutable. Recover a later cancellation/return from a future payout.
-        if (commission.status === "paid") {
+        const linkedPayout = commission.payout_id ? await trx("seller_payouts").where("id", commission.payout_id).first() : null;
+        const transferCommitted = linkedPayout && (this.parseJson(linkedPayout.metadata, {}).razorpayX?.idempotencyKey ||
+          (linkedPayout.payment_method === "razorpayx" && ["processing", "on_hold", "completed"].includes(linkedPayout.status)));
+        if (commission.status === "paid" || transferCommitted) {
           const existingRecovery = await trx("seller_settlements")
-            .where({ seller_id: sellerId, status: "pending" })
+            .where({ seller_id: sellerId })
             .whereRaw("metadata ->> 'returnId' = ?", [returnId])
             .whereRaw("metadata ->> 'commissionId' = ?", [String(commission.id)])
             .first();

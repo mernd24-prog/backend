@@ -304,7 +304,7 @@ class CaAnalyticsService {
       rows = rows.map(row => ({ ...row, amount: null, allocation_status: "verified_allocation_required" }));
     }
     if (type === "sales") {
-      const metrics = await new ReportSalesRepository().getItems(filters);
+      const metrics = await new ReportSalesRepository().getItems({ ...filters, itemIds: rows.map(row => row.id) });
       const byItem = new Map(metrics.map(item => [String(item.id), item.report]));
       rows = rows.map(row => ({ ...row, ordered_quantity: row.quantity,
         quantity: byItem.get(String(row.id))?.purchases ?? 0,

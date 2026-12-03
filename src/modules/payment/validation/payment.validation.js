@@ -33,10 +33,19 @@ const verifyPaymentSchema = Joi.object({
   query: Joi.object({}).required(),
   params: Joi.object({}).required(),
 });
+const reconcilePaymentSchema = Joi.object({
+  body: Joi.object({ orderId: uuid.required() }).required(),
+  query: Joi.object({}).required(), params: Joi.object({}).required(),
+});
+const captureRefundSchema = Joi.object({
+  body: Joi.object({ providerPaymentId: Joi.string().pattern(/^pay_[a-zA-Z0-9]+$/).required() }).required(),
+  params: Joi.object({ paymentId: uuid.required() }).required(), query: Joi.object({}).required(),
+});
 
 const listPaymentsSchema = Joi.object({
   body: Joi.object({}).required(),
   query: Joi.object({
+    reviewRequired: Joi.boolean(),
     status: Joi.string(),
     provider: Joi.string().valid(...Object.values(PAYMENT_PROVIDER)),
     buyerId: Joi.string().max(64),
@@ -148,6 +157,8 @@ const codCollectionVerifySchema = Joi.object({
 module.exports = {
   createPaymentSchema,
   verifyPaymentSchema,
+  reconcilePaymentSchema,
+  captureRefundSchema,
   listPaymentsSchema,
   paymentOptionsSchema,
   paymentParamSchema,

@@ -5,10 +5,13 @@ const {
 } = require("../razorpay-client");
 const { AppError } = require("../../../shared/errors/app-error");
 const { env } = require("../../../config/env");
+const { createHash } = require("crypto");
 
 class RazorpayProvider {
   normalizeProviderError(error, operation) {
+    if (error?.response) error = { statusCode: error.response.status, error: error.response.data?.error };
     if (error?.statusCode && error?.error) {
+      const uncertain = Number(error.statusCode) >= 500 || [408, 409].includes(Number(error.statusCode));
       const providerMessage = String(
         error.error.description || error.error.reason || error.error.code || "",
       ).trim();
@@ -18,15 +21,16 @@ class RazorpayProvider {
           : `Razorpay ${operation} failed: ${providerMessage}`;
       return new AppError(
         message,
-        error.statusCode >= 500 ? 503 : 400,
+        uncertain ? 503 : 400,
         {
           provider: "razorpay",
           operation,
           providerCode: error.error.code || null,
           providerField: error.error.field || null,
           providerReason: providerMessage || null,
+          retrySafe: !uncertain,
         },
-        "RAZORPAY_REQUEST_REJECTED",
+        uncertain ? "PAYMENT_PROVIDER_UNCERTAIN" : "RAZORPAY_REQUEST_REJECTED",
       );
     }
     return new AppError(
@@ -111,24 +115,20 @@ class RazorpayProvider {
       throw new AppError("Provider payment ID is required to initiate refund", 400);
     }
 
-    if (env.razorpay.mock || !env.razorpay.live || String(providerPaymentId).startsWith("rzp_mock")) {
-      const mockRefundId = `rfnd_mock_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      return {
-        refundId: mockRefundId,
-        amount: Number(amount || 0),
-        status: "processed",
-        mock: true,
-        metadata: { provider: "razorpay", mode: "mock", returnId },
-      };
+    if (!env.razorpay.live || env.razorpay.mock || String(providerPaymentId).startsWith("rzp_mock")) {
+      throw new AppError("A real captured payment and configured gateway are required for refunds", 503);
     }
-
+    if (!returnId) throw new AppError("A stable refund obligation reference is required", 400);
     const client = getRazorpayClient();
     const refundBody = { speed: "normal", notes: { ...notes, returnId: String(returnId || "") } };
     if (amount) refundBody.amount = Math.round(Number(amount) * 100);
 
     let refund;
     try {
-      refund = await client.payments.refund(providerPaymentId, refundBody);
+      const idempotencyKey = createHash("sha256").update(`${providerPaymentId}:${returnId}:${payload.idempotencyKey || "obligation"}`).digest("hex").slice(0, 36);
+      const response = await client.api.rq.post(client.api.getEntityUrl({ url: `/payments/${encodeURIComponent(providerPaymentId)}/refund` }), refundBody,
+        { headers: { "X-Refund-Idempotency": idempotencyKey } });
+      refund = response.data;
     } catch (error) {
       throw this.normalizeProviderError(error, "refund");
     }
@@ -146,14 +146,7 @@ class RazorpayProvider {
     if (!refundId) {
       throw new AppError("Provider refund ID is required", 400);
     }
-    if (env.razorpay.mock || !env.razorpay.live || String(refundId).startsWith("rfnd_mock")) {
-      return {
-        refundId,
-        status: "processed",
-        mock: true,
-        metadata: { provider: "razorpay", mode: "mock" },
-      };
-    }
+    if (env.razorpay.mock || !env.razorpay.live || String(refundId).startsWith("rfnd_mock")) throw new AppError("Real refund status lookup is unavailable", 503);
 
     const client = getRazorpayClient();
     let refund;
@@ -192,6 +185,18 @@ class RazorpayProvider {
     }
 
     return gatewayPayment;
+  }
+
+  async fetchOrderPayments(payload) {
+    if (env.razorpay.mock || !env.razorpay.live) throw new AppError("Gateway status verification is unavailable", 503);
+    let result;
+    try { result = await getRazorpayClient().orders.fetchPayments(payload.razorpayOrderId); }
+    catch (error) { throw this.normalizeProviderError(error, "order payment lookup"); }
+    const items = result.items || [];
+    if (items.some((item) => item.order_id !== payload.razorpayOrderId || Number(item.amount) !== Math.round(Number(payload.amount) * 100) || item.currency !== payload.currency)) {
+      throw new AppError("Gateway payments do not match this order", 409);
+    }
+    return items;
   }
 
   async verifyPayment(payload) {

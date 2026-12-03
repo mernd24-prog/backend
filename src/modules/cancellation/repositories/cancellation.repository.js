@@ -62,10 +62,19 @@ class CancellationRepository {
   async findProviderRefundsForReconciliation({ limit = 100 } = {}) {
     return knex("order_cancellations")
       .where("payment_provider", "razorpay")
-      .whereNotNull("provider_refund_id")
-      .whereIn("refund_status", ["provider_pending", "pending", "failed"])
+      .where((builder) => builder.where((query) => query.whereNotNull("provider_refund_id").whereIn("refund_status", ["provider_pending", "pending", "failed"]))
+        .orWhere((query) => query.whereNull("provider_refund_id").whereIn("refund_status", ["manual_review", "failed"])
+          .whereRaw("metadata->>'providerRefundIdempotent' = 'true'").whereRaw("metadata->>'refundSubmissionUncertain' = 'true'")))
       .orderBy("updated_at", "asc")
       .limit(Math.min(Math.max(Number(limit || 100), 1), 500));
+  }
+
+  async claimFailedProviderRefundRetry(id, providerRefundId, key, actor) {
+    const [row] = await knex("order_cancellations").where({ id, provider_refund_id: providerRefundId, refund_status: "failed" })
+      .update({ provider_refund_id: null, status: "manual_review", refund_status: "manual_review",
+        metadata: knex.raw("COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('refundProviderAttemptKey', ?::text, 'refundSubmissionUncertain', false, 'refundSubmissionState', 'awaiting_approval', 'refundRetryBy', ?::text, 'previousProviderRefundIds', COALESCE(metadata->'previousProviderRefundIds', '[]'::jsonb) || ?::jsonb)",
+          [key, actor.userId || actor.sub || "system", JSON.stringify([providerRefundId])]), updated_at: knex.fn.now() }).returning("*");
+    return row;
   }
 
   async update(id, payload = {}) {

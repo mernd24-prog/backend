@@ -3,12 +3,14 @@ const { ReturnModel } = require('../../returns/models/return.model');
 const { itemMetrics, money, rangeStart, rangeEnd } = require('../../../shared/domain/reporting-metrics');
 
 class ReportSalesRepository {
-  async getItems({ sellerId, organizationId, productIds, fromDate, toDate } = {}) {
+  async getItems({ sellerId, organizationId, productIds, itemIds, fromDate, toDate } = {}) {
+    if (Array.isArray(itemIds) && itemIds.length === 0) return [];
     const rows = await knex('order_items as oi').join('orders as o', 'o.id', 'oi.order_id')
       .modify(query => {
         if (sellerId) query.where('oi.seller_id', String(sellerId));
         if (organizationId) query.where('oi.organization_id', String(organizationId));
         if (productIds) query.whereIn('oi.product_id', productIds);
+        if (itemIds) query.whereIn('oi.id', itemIds);
         if (fromDate) query.where('o.created_at', '>=', rangeStart(fromDate));
         if (toDate) query.where('o.created_at', '<=', rangeEnd(toDate));
       })

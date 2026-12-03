@@ -18,6 +18,10 @@ const {
   updateSellerChargeSettingsSchema,
   updateSellerAddressSchema,
   updateSellerBankSchema,
+  verifySellerBankSchema,
+  manualSellerBankSchema,
+  sellerBankStatusSchema,
+  reviewSellerBankSchema,
   updateSellerMoreInfoSchema,
   sellerDashboardSchema,
   sellerWebStatusSchema,
@@ -48,6 +52,19 @@ const {
 
 const sellerRoutes = express.Router();
 const sellerController = new SellerController();
+const { rateLimit } = require("express-rate-limit");
+const bankVerificationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10,
+  keyGenerator: (req) => String(req.auth.sub), standardHeaders: "draft-7", legacyHeaders: false });
+
+sellerRoutes.post("/onboarding/bank/verify", authenticatePendingSeller,
+  bankVerificationLimit, checkInput(verifySellerBankSchema), catchErrors(sellerController.verifyBank));
+sellerRoutes.post("/onboarding/bank/manual-submit", authenticatePendingSeller,
+  checkInput(manualSellerBankSchema), catchErrors(sellerController.submitManualBankVerification));
+sellerRoutes.post("/onboarding/bank/status", authenticatePendingSeller,
+  checkInput(sellerBankStatusSchema), catchErrors(sellerController.bankVerificationStatus));
+sellerRoutes.post("/:sellerId/bank/review", authenticate,
+  allowRoles(ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.SUB_ADMIN), allowActions(ACTIONS.KYC_REVIEW),
+  checkInput(reviewSellerBankSchema), catchErrors(sellerController.reviewBankVerification));
 
 // Onboarding routes - accessible with onboarding token
 sellerRoutes.post(

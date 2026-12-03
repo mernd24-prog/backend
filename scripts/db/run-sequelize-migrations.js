@@ -91,10 +91,16 @@ function formatMigrationError(error) {
 }
 
 async function main() {
+  const only = process.argv.find((argument) => argument.startsWith("--only="));
+  const requested = only ? new Set(only.slice("--only=".length).split(",").filter(Boolean)) : null;
+  const allMigrations = loadMigrationFiles();
+  if (requested && (!requested.size || [...requested].some((id) => !allMigrations.some((migration) => migration.id === id)))) {
+    throw new Error("--only must contain existing migration IDs separated by commas");
+  }
   await sequelize.authenticate();
   await ensureMigrationTable();
   const applied = await getAppliedMigrationIds();
-  const migrations = loadMigrationFiles();
+  const migrations = requested ? allMigrations.filter((migration) => requested.has(migration.id)) : allMigrations;
   const migrationIds = new Set();
   for (const migration of migrations) {
     if (migrationIds.has(migration.id)) throw new Error(`Duplicate migration id: ${migration.id}`);

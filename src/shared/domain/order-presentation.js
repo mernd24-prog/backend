@@ -77,6 +77,9 @@ function itemLifecycleStatus(item, order) {
   const request = (order.relations?.returns || []).filter(entry => (entry.items || []).some(matches))
     .sort((a, b) => Number(terminal.includes(a.status)) - Number(terminal.includes(b.status)) ||
       new Date(b.updatedAt || b.updated_at || b.createdAt || 0) - new Date(a.updatedAt || a.updated_at || a.createdAt || 0))[0];
+  if (request && ['replacement', 'exchange'].includes(request.resolution) &&
+    (['replaced', 'replacement_delivered'].includes(request.status) || request.collectionQc?.exchangeCompletedAt ||
+      ['delivered', 'completed'].includes(request.replacement?.status))) return 'replaced';
   if (
     request &&
     !["rejected", "qc_failure_upheld", "replaced"].includes(request.status)

@@ -1,8 +1,13 @@
 const { okResponse } = require("../../../shared/http/reply");
 const { getCurrentUser } = require("../../../shared/auth/current-user");
 const { ReferralService } = require("../services/referral.service");
+const { InfluencerDeletionService } = require("../services/influencer-deletion.service");
 
 class ReferralAdminController {
+  deleteInfluencer = async (req, res) => {
+    const result = await new InfluencerDeletionService().permanentDelete(req.params.influencerId, getCurrentUser(req), req.body);
+    res.json(okResponse(result));
+  };
   constructor({ referralService = new ReferralService() } = {}) {
     this.referralService = referralService;
   }

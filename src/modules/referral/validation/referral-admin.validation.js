@@ -7,6 +7,11 @@ const pagingQuery = {
 };
 
 const influencerStatuses = ["pending", "active", "suspended", "rejected"];
+const deleteInfluencerSchema = Joi.object({
+  body: Joi.object({ confirmPermanentDelete: Joi.boolean().valid(true).required(), reason: Joi.string().trim().min(3).max(1000).required() }).required(),
+  params: Joi.object({ influencerId: Joi.string().pattern(/^[a-f\d]{24}$/i).required() }).required(),
+  query: Joi.object({}).required(),
+});
 const influencerTypes = ["parent", "child"];
 const codeStatuses = ["active", "inactive", "expired", "suspended"];
 const referralOrderStatuses = [
@@ -114,7 +119,7 @@ const listInfluencersSchema = Joi.object({
   body: Joi.object({}).required(),
   query: Joi.object({
     ...pagingQuery,
-    status: Joi.string().valid(...influencerStatuses),
+    status: Joi.string().valid(...influencerStatuses, "deleted"),
     influencerType: Joi.string().valid(...influencerTypes),
     parentInfluencerId: Joi.string(),
     canCreateChildren: Joi.boolean(),
@@ -477,6 +482,7 @@ const listFraudReviewsSchema = Joi.object({
 });
 
 module.exports = {
+  deleteInfluencerSchema,
   listInfluencersSchema,
   listBrandAssociatesByParentSchema,
   listProductAmountsSchema,

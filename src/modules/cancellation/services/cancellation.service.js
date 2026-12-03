@@ -900,14 +900,17 @@ class CancellationService {
     if (cancellation.provider_refund_id) {
       result = await this.razorpayProvider.fetchRefund(cancellation.provider_refund_id);
     } else {
+      await this.cancellationRepository.update(cancellation.id, { metadata: { providerRefundIdempotent: true } });
       result = await this.razorpayProvider.createRefund({
         providerPaymentId: payment.provider_payment_id,
         amount,
         returnId: `cancellation:${cancellation.id}`,
+        idempotencyKey: cancellation.metadata?.refundProviderAttemptKey,
         notes: { orderId: order.id, cancellationId: cancellation.id },
       });
     }
     if (result.status === "failed") {
+      await this.cancellationRepository.update(cancellation.id, { providerRefundId: result.refundId, refundStatus: "failed" });
       throw new AppError(result.failureReason || "Provider refund failed and requires retry", 409);
     }
     return {
@@ -999,6 +1002,13 @@ class CancellationService {
       throw new AppError("This cancellation has already been refunded", 409, null, "REFUND_ALREADY_COMPLETED");
     }
     if (cancellation.refund_status !== "manual_review") throw new AppError("Cancellation is not awaiting a manual refund", 409);
+    if (cancellation.metadata?.refundSubmissionUncertain || ["queued", "submitting"].includes(cancellation.metadata?.refundSubmissionState)) {
+      throw new AppError("The provider refund is unresolved. Reconcile it before recording a manual transfer.", 409);
+    }
+    if (cancellation.provider_refund_id) {
+      const existing = await this.razorpayProvider.fetchRefund(cancellation.provider_refund_id);
+      if (existing.status !== "failed") throw new AppError("An existing provider refund is pending or completed. Sync it instead of recording another transfer.", 409);
+    }
     const order = await this.orderRepository.findByIdWithItems(cancellation.order_id);
     if (!order) throw new AppError("Order not found", 404);
     if (!cancellation.metadata?.walletProcessed && Number(cancellation.wallet_refund_amount || 0) > 0) {
@@ -1115,6 +1125,7 @@ class CancellationService {
         metadata: {
           refundProviderFailure: error.details || null,
           manualRefundRequired: requiresManualReview,
+          refundSubmissionUncertain: !requiresManualReview,
         },
       });
       throw error;
@@ -1140,6 +1151,7 @@ class CancellationService {
       metadata: {
         refundApprovedBy: actor.userId,
         refundSubmissionState: "submitted",
+        refundSubmissionUncertain: false,
         refundSubmittedAt: new Date().toISOString(),
         refundApprovedAt: cancellation.metadata?.refundApprovedAt || new Date().toISOString(),
         refundApprovalNote: payload.note || null,
@@ -1166,6 +1178,15 @@ class CancellationService {
 
   async retry(cancellationId, actor = {}) {
     const cancellation = await this.get(cancellationId, actor);
+    if (cancellation.provider_refund_id && cancellation.refund_status === "failed") {
+      if (!this.isAdmin(actor)) throw new AppError("Only finance/admin can replace a failed provider refund", 403);
+      const previous = await this.razorpayProvider.fetchRefund(cancellation.provider_refund_id);
+      if (previous.status !== "failed") return this.handleProviderRefundWebhook({ ...previous.metadata, id: previous.refundId,
+        status: previous.status, notes: { ...previous.metadata?.notes, cancellationId } }, `refund.${previous.status}`, actor);
+      const claimed = await this.cancellationRepository.claimFailedProviderRefundRetry(cancellationId, cancellation.provider_refund_id, uuidv4(), actor);
+      if (!claimed) throw new AppError("The refund changed. Reload its status before retrying", 409);
+      return claimed; // Existing refund approval queues the new, confirmed-safe attempt.
+    }
     if (["queued", "submitting"].includes(cancellation.metadata?.refundSubmissionState) || cancellation.metadata?.refundSubmissionUncertain) {
       throw new AppError("Refund submission is queued, in progress, or needs provider verification", 409);
     }
@@ -1182,6 +1203,12 @@ class CancellationService {
 
     for (const cancellation of rows) {
       try {
+        if (!cancellation.provider_refund_id && cancellation.metadata?.providerRefundIdempotent && cancellation.metadata?.refundSubmissionUncertain) {
+          const resumed = await this.processApprovedRefund(cancellation);
+          if (resumed.refund_status === "completed") result.completed += 1;
+          else result.pending += 1;
+          continue;
+        }
         const providerRefund = await this.razorpayProvider.fetchRefund(cancellation.provider_refund_id);
         const entity = {
           ...(providerRefund.metadata || {}),
@@ -1215,6 +1242,7 @@ class CancellationService {
       ? await this.cancellationRepository.findById(cancellationId)
       : await this.cancellationRepository.findByProviderRefundId(entity.id);
     if (!cancellation) return { ignored: true };
+    if ((cancellation.metadata?.previousProviderRefundIds || []).includes(entity.id)) return { ignored: true };
     if (cancellation.status === "completed" && cancellation.refund_status === "completed") return cancellation;
 
     if (eventType === "refund.failed" || entity.status === "failed") {

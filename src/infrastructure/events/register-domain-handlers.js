@@ -19,16 +19,35 @@ function registerDomainHandlers() {
   const inventoryService = new InventoryService();
   const walletService = new WalletService();
 
+  eventBus.subscribe(DOMAIN_EVENTS.SELLER_BANK_VERIFICATION_UPDATED_V1, async (event) => {
+    const { BankVerificationRepository } = require("../../modules/seller/repositories/bank-verification.repository");
+    await new BankVerificationRepository().syncSellerProfile(event.payload.organizationId);
+  });
+
   eventBus.subscribe(DOMAIN_EVENTS.PAYMENT_VERIFIED_V1, async (event) => {
+    const order = await orderRepository.findById(event.payload.orderId);
+    if (!order || ["cancelled", "canceled", "expired"].includes(order.status)) return;
+    const { knex } = require("../postgres/postgres-client");
+    const captured = await knex("payments").where({ order_id: event.payload.orderId, status: "captured" }).first();
+    if (!captured || !["pending_payment", "payment_failed"].includes(order.status)) return;
     await inventoryService.commitForOrder(event.payload.orderId);
     await walletService.capture(event.payload.buyerId, event.payload.orderId);
-    await orderRepository.updateStatus(event.payload.orderId, ORDER_STATUS.CONFIRMED);
+    await orderRepository.updateStatus(event.payload.orderId, ORDER_STATUS.CONFIRMED, {
+      expectedStatuses: ["pending_payment", "payment_failed"],
+    });
   });
 
   eventBus.subscribe(DOMAIN_EVENTS.PAYMENT_FAILED_V1, async (event) => {
+    const order = await orderRepository.findById(event.payload.orderId);
+    if (!order || !["pending_payment", "payment_failed"].includes(order.status)) return;
+    const { knex } = require("../postgres/postgres-client");
+    const paid = await knex("payments").where("order_id", event.payload.orderId).whereIn("status", ["captured", "partially_refunded", "refunded"]).first();
+    if (paid) return;
     await inventoryService.releaseForOrder(event.payload.orderId);
     await walletService.release(event.payload.buyerId, event.payload.orderId);
-    await orderRepository.updateStatus(event.payload.orderId, ORDER_STATUS.PAYMENT_FAILED);
+    await orderRepository.updateStatus(event.payload.orderId, ORDER_STATUS.PAYMENT_FAILED, {
+      expectedStatuses: ["pending_payment", "payment_failed"],
+    });
   });
 
   eventBus.subscribe(DOMAIN_EVENTS.SHIPMENT_RTO_V1, async (event) => {

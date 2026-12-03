@@ -440,9 +440,24 @@ class DeliveryService {
   }
 
   async listShipments(query, actor) {
+    query = { ...query };
     if (!["admin", "sub-admin", "super-admin"].includes(actor.role) && !actor.isSuperAdmin) {
       query.sellerId = this.getActorSellerId(actor);
     }
+    const findReturns = async (value) => {
+      const term = String(value).trim().replace(/^(?:Return\s*)?#\s*/i, "");
+      if (!term) return [];
+      const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const matches = await ReturnModel.find({ $or: [
+        { returnNumber: { $regex: escape(term), $options: "i" } },
+        { $expr: { $regexMatch: { input: { $toString: "$_id" }, regex: escape(term.replace(/^RET-/i, "")), options: "i" } } },
+      ] }).select("_id").lean();
+      return matches.map((request) => String(request._id));
+    };
+    // Resolve Mongo return numbers before SQL count/pagination. Filtering only
+    // the displayed page would miss matches and return incorrect totals.
+    if (query.returnId) query.returnIds = await findReturns(query.returnId);
+    if (query.search) query.searchReturnIds = await findReturns(query.search);
     const result = await this.deliveryRepository.listShipments(query);
     return { ...result, items: await this.enrichShipmentRecords(result.items || []) };
   }
@@ -533,6 +548,9 @@ class DeliveryService {
       });
       return {
         ...record,
+        returnNumber: record.return_id
+          ? requestById.get(String(record.return_id))?.returnNumber || `RET-${String(record.return_id).toUpperCase()}`
+          : null,
         ...(requestById.has(String(record.return_id)) ? { returnWorkflow: this.shipmentReturnWorkflow(requestById.get(String(record.return_id))) } : {}),
         seller,
         sellerName: seller?.businessName || seller?.displayName || null,

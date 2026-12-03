@@ -8,6 +8,8 @@ const { v4: uuidv4 } = require("uuid");
 const { makeEvent } = require("../../../contracts/events/event");
 const { DOMAIN_EVENTS } = require("../../../contracts/events/domain-events");
 const { eventPublisher } = require("../../../infrastructure/events/event-publisher");
+const { bankFingerprint, verificationFingerprint } = require("../../../shared/domain/bank-verification");
+const { BankVerificationService } = require("./bank-verification.service");
 
 const SELLER_ROLES = ["seller", "seller-admin", "seller-sub-admin"];
 const ADMIN_ROLES = ["admin", "sub-admin", "super-admin"];
@@ -485,6 +487,7 @@ class SellerOrganizationService {
         ? { udyogAadhaarNumber: this.normalizeCode(payload.udyogAadhaarNumber) }
         : {}),
     };
+    delete metadata.bankVerification;
     if (metadata.udyogAadhaarNumber !== undefined) {
       metadata.udyogAadhaarNumber = this.normalizeCode(metadata.udyogAadhaarNumber);
     }
@@ -600,6 +603,11 @@ class SellerOrganizationService {
       metadata,
       verificationHistory,
     };
+    if (verificationFingerprint(existing) !== verificationFingerprint(this.mergeOrganizationPatch(existing, updates))) {
+      patch.bankVerificationStatus = "submitted";
+      patch.goLiveStatus = "pending";
+      patch.metadata.bankVerification = null;
+    }
 
     if (hasStatusUpdate && (status === "approved" || status === "active")) {
       Object.assign(patch, {
@@ -872,6 +880,7 @@ class SellerOrganizationService {
       },
       kycStatus: organization.kycStatus || profile.kycStatus,
       bankVerificationStatus: organization.bankVerificationStatus || profile.bankVerificationStatus,
+      bankVerification: organization.metadata?.bankVerification || null,
       goLiveStatus: organization.goLiveStatus || profile.goLiveStatus || "pending",
       rejectionReason: organization.rejectionReason || profile.rejectionReason,
       organizationId: organization.id,
@@ -921,6 +930,12 @@ class SellerOrganizationService {
 
   enrichOrganization(organization = null) {
     if (!organization?.id) return organization || null;
+    const metadata = { ...(organization.metadata || {}) };
+    if ((metadata.bankVerification && metadata.bankVerification.bankFingerprint !== verificationFingerprint(organization)) ||
+        (organization.bankVerificationStatus === "verified" && (!["live", "static"].includes(metadata.bankVerification?.mode) || metadata.bankVerification?.status !== "verified"))) {
+      metadata.bankVerification = { status: "not_submitted", mode: null,
+        message: "Verify bank ownership for the current legal business identity before receiving new payouts." };
+    }
     return {
       ...organization,
       ...this.buildPublicSummary(organization),
@@ -933,7 +948,7 @@ class SellerOrganizationService {
       invoiceSettings: organization.invoiceSettings || {},
       payoutSettings: organization.payoutSettings || {},
       complianceSettings: organization.complianceSettings || {},
-      metadata: organization.metadata || {},
+      metadata,
       verificationHistory: organization.verificationHistory || [],
     };
   }
@@ -1278,7 +1293,17 @@ class SellerOrganizationService {
     }
     const existing = await this.assertOrganizationForSeller(sellerId, organizationId);
     if (APPROVED_STATUSES.has(String(existing.approvalStatus || ""))) {
-      throw new AppError("Approved organizations require admin review for legal/KYC changes", 409);
+      if (Object.keys(payload).some((key) => key !== "bankDetails")) {
+        throw new AppError("Approved organizations require admin review for legal/KYC changes. Submit bank changes separately.", 409);
+      }
+      const bankDetails = this.normalizeBankDetails(payload.bankDetails);
+      if (bankFingerprint(bankDetails) === bankFingerprint(existing.bankDetails)) return this.enrichOrganization(existing);
+      this.assertBankDetailsComplete({ bankDetails });
+      const updates = { bankDetails, bankVerificationStatus: "submitted", goLiveStatus: "pending", approvalStatus: "pending_review" };
+      const updated = await this.organizationRepository.update(organizationId, { ...updates,
+        ...this.buildLifecyclePatch(existing, updates, actor, { action: "seller_bank_changed", notes: "Seller changed bank destination. Verification and approval required before new payouts." }) });
+      await this.publishOrganizationStatusUpdate(existing, updated, actor);
+      return this.enrichOrganization(updated);
     }
     const normalized = this.normalizeOrganizationPayload(payload, actor, { create: false });
     const identityCandidate = this.mergeOrganizationPatch(existing, normalized);
@@ -1303,7 +1328,8 @@ class SellerOrganizationService {
       ...normalized,
       approvalStatus,
       kycStatus: "submitted",
-      bankVerificationStatus: "submitted",
+      bankVerificationStatus: verificationFingerprint(existing) === verificationFingerprint(identityCandidate)
+        ? existing.bankVerificationStatus : "submitted",
       goLiveStatus: "pending",
     };
     const mergedForReview = this.mergeOrganizationPatch(existing, updates);
@@ -1472,6 +1498,35 @@ class SellerOrganizationService {
     }
     const normalized = this.normalizeOrganizationPayload(payload, actor, { admin: true });
     const identityCandidate = this.mergeOrganizationPatch(existing, normalized);
+    if (verificationFingerprint(existing) !== verificationFingerprint(identityCandidate)) {
+      normalized.bankVerificationStatus = "submitted";
+      normalized.goLiveStatus = "pending";
+    }
+    if (["approved", "active"].includes(normalized.approvalStatus) || normalized.goLiveStatus === "live") {
+      if (existing.bankVerificationStatus !== "verified" || normalized.bankVerificationStatus === "submitted") {
+        throw new AppError("Approve the current bank details before approving the organization or going live.", 409);
+      }
+      await new BankVerificationService().assertOnboardingVerified(identityCandidate);
+    } else if (normalized.bankVerificationStatus === "verified") {
+      const evidence = await new BankVerificationService().assertOnboardingVerified(identityCandidate);
+      normalized.metadata = {
+        ...identityCandidate.metadata,
+        bankVerification: {
+          ...identityCandidate.metadata?.bankVerification,
+          id: evidence.id,
+          mode: evidence.mode,
+          status: evidence.status,
+          bankFingerprint: evidence.bank_fingerprint,
+          verifiedAt: evidence.verified_at,
+          message: evidence.message,
+        },
+        bankAdminApproval: {
+          verificationId: evidence.id,
+          approvedBy: actor.userId || actor.sub || null,
+          approvedAt: new Date().toISOString(),
+        },
+      };
+    }
     if (
       this.hasIdentityPayload(normalized) ||
       this.requiresIdentityApprovalCheck(normalized)
@@ -1650,7 +1705,7 @@ class SellerOrganizationService {
         ...(this.hasObjectValue(billingAddress)
           ? { billingAddress: this.normalizeAddress(billingAddress) }
           : {}),
-        ...(this.hasObjectValue(profile.bankDetails) ? { bankDetails: profile.bankDetails } : {}),
+        ...(!this.hasObjectValue(existing.bankDetails) && this.hasObjectValue(profile.bankDetails) ? { bankDetails: profile.bankDetails } : {}),
         ...(profile.legalBusinessName || profile.businessName
           ? { legalBusinessName: profile.legalBusinessName || profile.businessName }
           : {}),

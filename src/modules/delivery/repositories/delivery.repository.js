@@ -154,6 +154,8 @@ class DeliveryRepository {
   async listShipments({
     orderId = null,
     returnId = null,
+    returnIds = null,
+    searchReturnIds = [],
     shipmentType = null,
     direction = null,
     dealId = null,
@@ -200,8 +202,19 @@ class DeliveryRepository {
           OR (newer_attempt.tracking_number = s.tracking_number
             AND (newer_attempt.created_at > s.created_at
               OR (newer_attempt.created_at = s.created_at AND newer_attempt.id::text > s.id::text)))))`);
-    if (orderId) query.where("s.order_id", orderId);
-    if (returnId) query.where("s.return_id", returnId);
+    if (orderId) {
+      const term = String(orderId).trim().replace(/^(?:Order\s*)?#\s*/i, "");
+      query.where((builder) => builder.whereILike("o.order_number", `%${term}%`)
+        .orWhereRaw("s.order_id::text ILIKE ?", [`%${term}%`]));
+    }
+    if (returnIds) {
+      const term = String(returnId || "").trim().replace(/^(?:Return\s*)?#\s*/i, "").replace(/^RET-/i, "");
+      query.where((builder) => {
+        builder.whereIn("s.return_id", returnIds);
+        if (term) builder.orWhereRaw("s.return_id::text ILIKE ?", [`%${term}%`]);
+      });
+    }
+    else if (returnId) query.where("s.return_id", returnId);
     if (shipmentType) query.where("s.shipment_type", shipmentType);
     if (direction) query.where("s.direction", direction);
     if (dealId) query.where("s.deal_id", dealId);
@@ -215,6 +228,8 @@ class DeliveryRepository {
         .orWhereILike("s.tracking_number", `%${search}%`)
         .orWhereILike("s.courier_name", `%${search}%`)
         .orWhereILike("o.order_number", `%${search}%`)
+        .orWhereIn("s.return_id", searchReturnIds)
+        .orWhereRaw("s.return_id::text ILIKE ?", [`%${search}%`])
         .orWhereRaw("s.order_id::text ILIKE ?", [`%${search}%`])
         .orWhereRaw("s.id::text ILIKE ?", [`%${search}%`]));
     }

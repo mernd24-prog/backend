@@ -1,4 +1,8 @@
 const Joi = require("joi");
+const deleteMyInfluencerAccountSchema = Joi.object({
+  body: Joi.object({ confirmDeletion: Joi.boolean().valid(true).required(), reason: Joi.string().trim().max(1000).allow("") }).required(),
+  query: Joi.object({}).required(), params: Joi.object({}).required(),
+});
 
 const pagingQuery = {
   page: Joi.number().integer().min(1),
@@ -230,6 +234,7 @@ const emptySchema = Joi.object({
 });
 
 module.exports = {
+  deleteMyInfluencerAccountSchema,
   dashboardQuerySchema,
   codesQuerySchema,
   ordersQuerySchema,

@@ -119,7 +119,7 @@ class ReferralRepository {
   }
 
   async updateInfluencerAccount(accountId, update) {
-    return InfluencerAccountModel.findByIdAndUpdate(accountId, update, { new: true });
+    return InfluencerAccountModel.findOneAndUpdate({ _id: accountId, deletedAt: null, accountStatus: { $ne: "deleted" } }, update, { new: true });
   }
 
   async updateInfluencerAccountRefreshSessions(accountId, refreshSessions) {
@@ -147,11 +147,16 @@ class ReferralRepository {
   }
 
   async updateInfluencerProfile(influencerId, payload) {
-    return InfluencerProfileModel.findByIdAndUpdate(
-      influencerId,
+    const updated = await InfluencerProfileModel.findOneAndUpdate(
+      { _id: influencerId, deletedAt: null, status: { $ne: "deleted" } },
       { $set: payload },
       { new: true },
     );
+    if (!updated) {
+      const { AppError } = require("../../../shared/errors/app-error");
+      throw new AppError("This influencer profile is missing or deleted and cannot be updated", 409);
+    }
+    return updated;
   }
 
   async getInfluencerProfileById(influencerId) {

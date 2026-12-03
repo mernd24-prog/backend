@@ -29,6 +29,8 @@ const {
 const { sellerOrganizationService } = require("./seller-organization.service");
 const { UserModel } = require("../../user/models/user.model");
 const { env } = require("../../../config/env");
+const { bankFingerprint, verificationFingerprint } = require("../../../shared/domain/bank-verification");
+const { BankVerificationService } = require("./bank-verification.service");
 
 const APITXT_PROVIDER_DAILY_TTL_SECONDS = 24 * 60 * 60;
 const APITXT_AADHAAR_SEND_FAILURE_TTL_SECONDS = 10 * 60;
@@ -583,13 +585,15 @@ class SellerService {
     const profileFields = { ...payload };
     const { bankDetails, businessAddress, billingAddress, pickupAddress, returnAddress } = profileFields;
     delete profileFields.onboardingChecklist;
+    delete profileFields.bankVerification;
+    delete profileFields.bankVerificationStatus;
     delete profileFields.bankDetails;
     delete profileFields.businessAddress;
     delete profileFields.billingAddress;
     delete profileFields.pickupAddress;
     delete profileFields.returnAddress;
 
-    return {
+    const merged = {
       ...profile,
       ...profileFields,
       ...(bankDetails
@@ -613,6 +617,13 @@ class SellerService {
         ? { returnAddress: { ...(profile.returnAddress || {}), ...returnAddress } }
         : {}),
     };
+    if (verificationFingerprint(profile) !== verificationFingerprint(merged)) {
+      merged.bankVerificationStatus = "submitted";
+      merged.bankVerification = null;
+      merged.bankRejectionReason = null;
+      merged.onboardingSubmittedAt = null;
+    }
+    return merged;
   }
 
   mergeKycIntoSellerProfile(sellerProfile = {}, kyc = null) {
@@ -664,7 +675,9 @@ class SellerService {
 
   async syncDefaultOrganizationFromProfile(sellerId, sellerProfile = {}, user = {}, actor = {}, overrides = {}) {
     if (!sellerId) return null;
-    const organization = await sellerOrganizationService.ensureDefaultOrganizationForSeller(
+    const organization = actor.organizationId
+      ? await sellerOrganizationService.assertOrganizationForSeller(sellerId, actor.organizationId)
+      : await sellerOrganizationService.ensureDefaultOrganizationForSeller(
       sellerId,
       sellerProfile,
       actor,
@@ -1489,18 +1502,22 @@ class SellerService {
 
   async updateProfile(payload, actor) {
     const sellerId = this.getSellerId(actor);
+    const { organizationId, ...profileInput } = payload;
+    actor = { ...actor, organizationId: organizationId || null };
+    if (organizationId) await sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId);
     const existingSeller = await this.sellerRepository.findSellerById(sellerId);
     if (!existingSeller) {
       throw AppError.notFound("Seller profile");
     }
 
     const kycRecord = await this.sellerRepository.findKycBySellerId(sellerId);
-    const { submitOnboarding, ...profilePayload } = payload;
+    const { submitOnboarding, ...profilePayload } = profileInput;
     const nextProfile = this.mergeSellerProfile(existingSeller.sellerProfile || {}, profilePayload);
     if (submitOnboarding === false) {
       nextProfile.onboardingSubmittedAt = null;
     }
-    const existingOrg = await sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
+    const existingOrg = organizationId ? await sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId)
+      : await sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
     await sellerOrganizationService.assertNoIdentityConflicts(nextProfile, {
       sellerId,
       organizationId: existingOrg?.id || null,
@@ -1520,6 +1537,16 @@ class SellerService {
       nextProfile.bankRejectionReason = null;
     }
     if (submitOnboarding) {
+      const bankOrganization = organizationId ? await sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId)
+        : await sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
+      if (!bankOrganization || verificationFingerprint(bankOrganization) !== verificationFingerprint(nextProfile)) {
+        throw new AppError("Save and verify bank ownership for the current legal business identity before submitting onboarding", 409);
+      }
+      const bankRecord = await new BankVerificationService().assertOnboardingVerified(bankOrganization);
+      const alreadyApproved = bankOrganization.bankVerificationStatus === "verified" &&
+        bankOrganization.metadata?.bankVerification?.id === bankRecord.id;
+      nextProfile.bankVerificationStatus = alreadyApproved ? "verified" : "submitted";
+      nextProfile.bankVerification = { id: bankRecord.id, status: "verified", mode: bankRecord.mode, verifiedAt: bankRecord.verified_at };
       const { checklist } = makeSellerOnboardingState({
         sellerProfile: nextProfile, user: existingSeller, kyc: kycRecord,
       });
@@ -1856,6 +1883,12 @@ class SellerService {
         ...payload,
       },
     };
+    if (section === "bankDetails" && bankFingerprint(existingProfile.bankDetails) !== bankFingerprint(nextProfile.bankDetails)) {
+      nextProfile.bankVerificationStatus = "submitted";
+      nextProfile.bankVerification = null;
+      nextProfile.bankRejectionReason = null;
+      nextProfile.onboardingSubmittedAt = null;
+    }
     if (
       section === "bankDetails" &&
       this.hasCompleteBankDetails(nextProfile.bankDetails) &&

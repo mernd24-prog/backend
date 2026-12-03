@@ -319,14 +319,21 @@ class ReferralService {
       this.referralRepository.getPrimaryReferralCode(influencerId),
       this.referralRepository.ensureWallet(influencerId),
     ]);
-    const identity = account || legacyUser;
+    // Older profiles can retain their identity ID in userId after the account
+    // was moved into the dedicated influencer account collection.
+    const migratedAccount = !account && !legacyUser && plainProfile.userId
+      ? await this.referralRepository.getInfluencerAccountById(plainProfile.userId) : null;
+    const legacyAccountUser = !account && !legacyUser && !migratedAccount && plainProfile.accountId
+      ? await this.referralRepository.getUserById(plainProfile.accountId) : null;
+    const identity = account || migratedAccount || legacyUser || legacyAccountUser;
 
     return {
       ...plainProfile,
       id: influencerId,
-      account: account ? this.toPlainObject(account) : null,
+      account: account || migratedAccount ? this.toPlainObject(account || migratedAccount) : null,
       user: this.toPlainObject(identity),
       legacyUser: legacyUser ? this.toPlainObject(legacyUser) : null,
+      identityMissing: !identity,
       primaryCode:
         this.isVerificationApproved(plainProfile) && primaryCode
           ? this.toPlainObject(primaryCode)
@@ -388,6 +395,7 @@ class ReferralService {
     const existingAccount =
       await this.referralRepository.findInfluencerAccountByEmail(email);
     if (existingAccount) {
+      if (existingAccount.deletedAt || existingAccount.accountStatus === "deleted") throw new AppError("This influencer account has been deleted", 409);
       const existingProfile =
         await this.referralRepository.getInfluencerProfileByAccountId(
           this.getRecordId(existingAccount),
@@ -2567,6 +2575,7 @@ class ReferralService {
   async getMyInfluencerProfileOrThrow(actor = {}) {
     const profile = await this.getInfluencerProfileByActorId(actor.userId);
     if (!profile) throw new AppError("Influencer profile not found", 404);
+    if (profile.deletedAt || profile.status === "deleted") throw new AppError("This influencer account has been deleted", 403);
     return profile;
   }
 

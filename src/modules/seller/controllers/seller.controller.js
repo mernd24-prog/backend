@@ -3,10 +3,28 @@ const { SellerService } = require("../services/seller.service");
 const { PlatformService } = require("../../platform/services/platform.service");
 const { sellerOrganizationService } = require("../services/seller-organization.service");
 const { getCurrentUser } = require("../../../shared/auth/current-user");
+const { BankVerificationService } = require("../services/bank-verification.service");
 const { getPage } = require("../../../shared/tools/page");
 const { paginationMeta } = require("../../../shared/http/reply");
 
 class SellerController {
+  reviewBankVerification = async (req, res) => {
+    const result = await new BankVerificationService().review(req.body, req.params.sellerId, getCurrentUser(req));
+    res.json(okResponse(result));
+  };
+  verifyBank = async (req, res) => {
+    const result = await new BankVerificationService().verify(req.body, getCurrentUser(req));
+    res.json(okResponse(result));
+  };
+  submitManualBankVerification = async (req, res) => {
+    const result = await new BankVerificationService().submitManual(req.body, getCurrentUser(req));
+    res.json(okResponse(result));
+  };
+
+  bankVerificationStatus = async (req, res) => {
+    const result = await new BankVerificationService().status(req.body, getCurrentUser(req));
+    res.json(okResponse(result));
+  };
   constructor({
     sellerService = new SellerService(),
     platformService = new PlatformService(),

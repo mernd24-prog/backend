@@ -118,6 +118,8 @@ class PaymentService {
         event.provider,
         event.providerEventId,
         "processed",
+        null,
+        claimed.processing_token,
       );
       return null;
     } catch (error) {
@@ -126,9 +128,40 @@ class PaymentService {
         event.providerEventId,
         "failed",
         error?.message || "webhook_processing_failed",
+        claimed.processing_token,
       );
       throw error;
     }
+  }
+
+  async recoverWebhookEvents() {
+    const rows = await this.paymentRepository.recoverableWebhookEvents();
+    const results = [];
+    for (const row of rows) {
+      try {
+        const body = Buffer.from(JSON.stringify(row.payload));
+        const secret = row.provider === "razorpayx" ? env.razorpayX.webhookSecret : env.razorpay.webhookSecret;
+        if (!secret) continue;
+        // These payloads were persisted only after authenticating the original webhook.
+        const signature = crypto.createHmac("sha256", secret).update(body).digest("hex");
+        await this.handleWebhook(signature, body);
+        results.push({ id: row.id, recovered: true });
+      } catch (error) { results.push({ id: row.id, error: error.message }); }
+    }
+    return results;
+  }
+
+  async reconcilePendingGatewayOrders() {
+    const rows = await this.paymentRepository.pendingGatewayOrders();
+    const results = [];
+    for (const row of rows) {
+      try {
+        const result = await this.reconcileOrderPayments(row.order_id, { userId: row.buyer_id, role: "system" });
+        results.push({ orderId: row.order_id, status: result.status, reviewRequired: result.reviewRequired });
+      } catch (error) { results.push({ orderId: row.order_id, error: error.message }); }
+      finally { await this.paymentRepository.touchPayment(row.id); }
+    }
+    return results;
   }
 
   async getPaymentOptions(query = {}) {
@@ -292,6 +325,11 @@ class PaymentService {
   async initiatePaymentLocked(payload, actor) {
     if (payload.provider === PAYMENT_PROVIDER.RAZORPAY && env.razorpay.mock) {
       throw new AppError("Razorpay checkout requires gateway credentials. Simulated payments are disabled for customer checkout.", 503);
+    }
+    if (payload.provider === PAYMENT_PROVIDER.RAZORPAY) {
+      const reconciled = await this.reconcileOrderPaymentsLocked(payload.orderId, actor);
+      if (reconciled.reviewRequired) throw new AppError("This order has a payment awaiting finance review. Do not pay again; contact support.", 409);
+      if (["captured", "authorized", "partially_refunded", "refunded"].includes(reconciled.status)) return reconciled;
     }
     const existingByKey = await this.paymentRepository.findByIdempotencyKey(payload.idempotencyKey);
     if (existingByKey) {
@@ -516,7 +554,114 @@ class PaymentService {
     );
   }
 
+  async reconcileOrderPayments(orderId, actor) {
+    return this.paymentRepository.withOrderPaymentLock(orderId, () => this.reconcileOrderPaymentsLocked(orderId, actor));
+  }
+
+  async refundCaptureReview(paymentId, providerPaymentId, actor) {
+    if (!["admin", "sub-admin", "super-admin"].includes(actor.role)) throw new AppError("Only platform finance/admin can refund capture exceptions", 403);
+    const payment = await this.paymentRepository.findById(paymentId);
+    if (!payment) throw new AppError("Payment not found", 404);
+    return this.paymentRepository.withOrderPaymentLock(payment.order_id, async () => {
+      const current = await this.paymentRepository.findById(paymentId);
+      const metadata = this.normalizeJson(current.metadata);
+      const reviews = metadata.captureReviews || {};
+      const review = reviews[providerPaymentId];
+      if (!review || !["duplicate_capture", "late_capture"].includes(review.type)) throw new AppError("No refundable capture exception exists", 409);
+      if (review.status === "resolved") return current;
+      const provider = paymentProviderRegistry.get("razorpay");
+      const entities = await provider.fetchOrderPayments({ razorpayOrderId: current.provider_order_id, amount: current.amount, currency: current.currency });
+      const entity = entities.find((item) => item.id === providerPaymentId);
+      if (!entity || !["captured", "refunded"].includes(entity.status)) throw new AppError("Provider capture must be confirmed before refund", 409);
+      let refund;
+      if (review.providerRefundId) {
+        refund = await provider.fetchRefund(review.providerRefundId);
+        if (refund.status === "failed") {
+          review.previousRefundIds = [...(review.previousRefundIds || []), review.providerRefundId];
+          review.refundAttemptKey = review.providerRefundId;
+          review.providerRefundId = null;
+          refund = null;
+        }
+      }
+      if (!refund && Number(entity.amount_refunded || 0) === Number(entity.amount)) refund = { status: "processed", refundId: null };
+      if (!refund) {
+        if (Number(entity.amount_refunded || 0) > 0) throw new AppError("This exception was partially refunded outside this workflow. Reconcile its remaining balance before proceeding.", 409);
+        review.refundSubmissionStarted = true;
+        review.reviewedBy = actor.userId || actor.sub;
+        await this.paymentRepository.updatePaymentStatus(current.id, { status: current.status, metadata: { captureReviews: reviews } });
+        refund = await provider.createRefund({ providerPaymentId, amount: Number(entity.amount) / 100,
+          returnId: `capture-review:${providerPaymentId}`, idempotencyKey: review.refundAttemptKey,
+          notes: { orderId: current.order_id, financePaymentId: current.id } });
+      }
+      review.providerRefundId = refund.refundId;
+      review.status = ["processed", "completed"].includes(refund.status) ? "resolved" : "refund_pending";
+      review.updatedAt = new Date().toISOString();
+      const open = Object.values(reviews).find((item) => item.status !== "resolved");
+      return this.paymentRepository.updatePaymentStatus(current.id, { status: current.status, metadata: {
+        captureReviews: reviews, captureReview: open || review,
+      } });
+    });
+  }
+
+  async applyCapturedPayment(payment, entity, actor) {
+    const order = await this.orderRepository.findById(payment.order_id);
+    if (!order) throw new AppError("Order not found", 404);
+    const payments = await this.paymentRepository.listOrderPayments(payment.order_id, payment.buyer_id);
+    const canonical = payments.find((item) => ["captured", "partially_refunded", "refunded"].includes(item.status) && item.provider_payment_id);
+    const duplicate = canonical && canonical.provider_payment_id !== entity.id;
+    const closed = ["cancelled", "canceled", "expired"].includes(String(order.status || "").toLowerCase());
+    if (!closed && !duplicate && canonical?.id === payment.id && order.payment_status === "captured") return canonical;
+    if (duplicate || closed) {
+      const current = await this.paymentRepository.findById(payment.id);
+      const previous = this.normalizeJson(current.metadata).captureReviews?.[entity.id];
+      if (previous) return this.paymentRepository.findById(canonical?.id || payment.id);
+      const exception = { type: duplicate ? "duplicate_capture" : "late_capture", providerPaymentId: entity.id,
+        amount: Number(entity.amount) / 100, currency: entity.currency, status: "review_required", recordedAt: new Date().toISOString() };
+      await this.paymentRepository.updatePaymentStatus(payment.id, { status: current.status,
+        metadata: { captureReview: exception, captureReviews: { ...this.normalizeJson(current.metadata).captureReviews, [entity.id]: exception } } });
+      return this.paymentRepository.findById(canonical?.id || payment.id);
+    }
+    if (entity.status === "refunded") return this.paymentRepository.updatePaymentStatus(payment.id, {
+      status: "refunded", providerPaymentId: entity.id, verificationMethod: "gateway_reconciliation" });
+    const updated = await this.paymentRepository.updatePaymentStatus(payment.id, { status: "captured",
+      providerPaymentId: entity.id, verificationMethod: "gateway_reconciliation", verifiedAt: new Date() },
+    makeEvent(DOMAIN_EVENTS.PAYMENT_VERIFIED_V1, { buyerId: payment.buyer_id, orderId: payment.order_id,
+      paymentId: payment.id, provider: "razorpay", providerPaymentId: entity.id, providerOrderId: entity.order_id }, { source: "payment-reconciliation" }));
+    if (updated.status !== "captured") return updated;
+    if (order.status === ORDER_STATUS.PAYMENT_FAILED) await this.orderService.reopenPayment(order.id, actor);
+    await this.orderService.markPaymentCaptured(order.id, { ...actor, metadata: { paymentId: payment.id,
+      provider: "razorpay", providerPaymentId: entity.id, providerOrderId: entity.order_id, verificationMethod: "gateway_reconciliation" } });
+    return updated;
+  }
+
+  async reconcileOrderPaymentsLocked(orderId, actor) {
+    const order = await this.orderRepository.findByIdAndBuyer(orderId, actor.userId);
+    if (!order) throw new AppError("Order not found", 404);
+    const payments = await this.paymentRepository.listOrderPayments(orderId, actor.userId);
+    let result = payments[payments.length - 1];
+    for (const payment of payments) {
+      if (payment.provider !== "razorpay" || !payment.provider_order_id) continue;
+      this.assertRealCheckoutPayment(payment);
+      const provider = paymentProviderRegistry.get("razorpay");
+      const gatewayPayments = await provider.fetchOrderPayments({ razorpayOrderId: payment.provider_order_id, amount: payment.amount, currency: payment.currency });
+      for (const entity of gatewayPayments) {
+        if (entity.status === "captured" || entity.status === "refunded") {
+          result = await this.applyCapturedPayment(payment, entity, actor);
+        } else if (entity.status === "authorized" && !["captured", "partially_refunded", "refunded"].includes(result?.status)) {
+          result = await this.paymentRepository.updatePaymentStatus(payment.id, { status: "authorized", providerPaymentId: entity.id });
+        }
+      }
+    }
+    const latest = await this.paymentRepository.listOrderPayments(orderId, actor.userId);
+    const review = latest.some((payment) => Object.values(this.normalizeJson(payment.metadata).captureReviews || {}).some((item) => item.status !== "resolved"));
+    return { ...(result ? mapPaymentResponse(result) : { status: "not_started" }), reviewRequired: review };
+  }
+
   async verifyPayment(payload, actor) {
+    return this.paymentRepository.withOrderPaymentLock(payload.orderId, () => this.verifyPaymentLocked(payload, actor));
+  }
+
+  async verifyPaymentLocked(payload, actor) {
     const payment = await this.paymentRepository.findByOrderId(payload.orderId, actor.userId);
     if (!payment) {
       throw new AppError("Payment record not found for this order", 404);
@@ -534,6 +679,10 @@ class PaymentService {
     }
     const provider = paymentProviderRegistry.get(payload.provider);
     const verification = await provider.verifyPayment({ ...payload, amount: payment.amount, currency: payment.currency });
+    if (verification.status === "captured") {
+      return mapPaymentResponse(await this.applyCapturedPayment(payment, { id: verification.providerPaymentId,
+        order_id: verification.providerOrderId, amount: Math.round(Number(payment.amount) * 100), currency: payment.currency, status: "captured" }, actor));
+    }
     const paymentEvent = makeEvent(
       DOMAIN_EVENTS.PAYMENT_VERIFIED_V1,
       {
@@ -651,6 +800,17 @@ class PaymentService {
       containsRefund: Boolean(payload.payload?.refund?.entity),
     }, "Razorpay webhook payload parsed");
 
+    if (["fund_account.validation.completed", "fund_account.validation.failed"].includes(eventType)) {
+      if (!validPayoutWebhook) throw new AppError("Invalid RazorpayX webhook signature", 401);
+      const entity = payload.payload?.["fund_account.validation"]?.entity;
+      if (!entity?.id) throw new AppError("Invalid bank validation webhook", 400);
+      const { BankVerificationService } = require("../../seller/services/bank-verification.service");
+      const duplicate = await this.processWebhookEvent({ provider: "razorpayx",
+        providerEventId: payload.id || `${eventType}:${entity.id}`, eventType, payload,
+      }, () => new BankVerificationService().handleWebhook(entity));
+      return duplicate || { acknowledged: true };
+    }
+
     if (["payout.created", "payout.queued", "payout.pending", "payout.processed", "payout.reversed", "payout.failed", "payout.rejected", "payout.cancelled"].includes(eventType)) {
       if (!validPayoutWebhook) {
         logger.warn({
@@ -725,7 +885,7 @@ class PaymentService {
       if (!entity?.id || !entity?.order_id) {
         throw new AppError("Invalid Razorpay payment captured payload", 400);
       }
-      const eventId = payload.id || entity.acquirer_data?.rrn || entity.id;
+      const eventId = payload.id || `${eventType}:${entity.id}`;
       const payment = await this.paymentRepository.findByProviderOrderId(entity.order_id);
       if (!payment) {
         return { acknowledged: true, ignored: true };
@@ -738,40 +898,13 @@ class PaymentService {
         orderId: payment.order_id,
         payload,
       }, async () => {
-        const paymentEvent = makeEvent(
-          DOMAIN_EVENTS.PAYMENT_VERIFIED_V1,
-          {
-            buyerId: payment.buyer_id,
-            orderId: payment.order_id,
-            paymentId: payment.id,
-            provider: payment.provider,
-            providerPaymentId: entity.id,
-            providerOrderId: entity.order_id,
-          },
-          { source: "payment-webhook" },
-        );
-        const updatedPayment = await this.paymentRepository.updatePaymentStatus(
-          payment.id,
-          {
-            status: PAYMENT_STATUS.CAPTURED,
-            providerPaymentId: entity.id,
-            verificationMethod: "webhook",
-            metadata: entity,
-            verifiedAt: new Date(),
-          },
-          paymentEvent,
-        );
-        if (updatedPayment?.status !== PAYMENT_STATUS.CAPTURED) return;
-        await this.orderService.markPaymentCaptured(payment.order_id, {
-          userId: payment.buyer_id,
-          role: "system",
-          metadata: {
-            paymentId: payment.id,
-            provider: payment.provider,
-            providerPaymentId: entity.id,
-            providerOrderId: entity.order_id,
-            verificationMethod: "webhook",
-          },
+        await this.paymentRepository.withOrderPaymentLock(payment.order_id, async () => {
+          const provider = paymentProviderRegistry.get("razorpay");
+          const actual = await provider.fetchPayment({ razorpayOrderId: entity.order_id, razorpayPaymentId: entity.id,
+            amount: payment.amount, currency: payment.currency });
+          if (actual.status !== "captured") throw new AppError("Gateway capture is not confirmed", 409);
+          const current = await this.paymentRepository.findById(payment.id);
+          await this.applyCapturedPayment(current, actual, { userId: payment.buyer_id, role: "system" });
         });
       });
       if (duplicate) return duplicate;
@@ -785,7 +918,7 @@ class PaymentService {
       if (!entity?.id || !entity?.order_id) {
         throw new AppError("Invalid Razorpay payment failed payload", 400);
       }
-      const eventId = payload.id || entity.id;
+      const eventId = payload.id || `${eventType}:${entity.id}`;
       const payment = await this.paymentRepository.findByProviderOrderId(entity.order_id);
       if (!payment) {
         return { acknowledged: true, ignored: true };

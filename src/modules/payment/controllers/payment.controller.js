@@ -3,6 +3,10 @@ const { PaymentService } = require("../services/payment.service");
 const { getCurrentUser } = require("../../../shared/auth/current-user");
 
 class PaymentController {
+  reconcile = async (req, res) => {
+    const payment = await this.paymentService.reconcileOrderPayments(req.body.orderId, getCurrentUser(req));
+    res.json(okResponse(payment));
+  };
   constructor({ paymentService = new PaymentService() } = {}) {
     this.paymentService = paymentService;
   }

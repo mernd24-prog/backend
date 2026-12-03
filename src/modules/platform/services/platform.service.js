@@ -1,3 +1,4 @@
+const { productImagesFromProduct } = require("../../../shared/domain/product-media");
 const { prepareMediaCleanup, finishMediaCleanup } = require("../../../shared/storage/media-cleanup-task");
 const { getPage } = require("../../../shared/tools/page");
 const { buildMongoFilter } = require("../../../shared/tools/query-builder");
@@ -88,42 +89,7 @@ function isEmailLike(value = "") {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
 }
 
-function productImageFromProduct(product = {}) {
-  const firstImage = (...values) => {
-    for (const value of values) {
-      if (Array.isArray(value)) {
-        const nestedImage = firstImage(...value);
-        if (nestedImage) return nestedImage;
-        continue;
-      }
-      if (typeof value === "string" && value.trim()) return value.trim();
-      if (value && typeof value === "object") {
-        const nestedImage = firstImage(
-          value.url,
-          value.imageURL,
-          value.imageUrl,
-          value.secure_url,
-          value.src,
-          value.thumbnail,
-          value.thumbnailUrl,
-        );
-        if (nestedImage) return nestedImage;
-      }
-    }
-    return "";
-  };
-
-  return firstImage(
-    product.thumbnail,
-    product.thumbnailUrl,
-    product.image,
-    product.imageUrl,
-    product.images,
-    product.commonImages,
-    product.imageUrls,
-    product.variants?.map((variant) => [variant?.image, variant?.images]),
-  );
-}
+const productImageFromProduct = (product = {}) => productImagesFromProduct(product)[0] || "";
 
 function buyerImageFromUser(user = {}) {
   return (
@@ -927,7 +893,7 @@ class PlatformService {
     ];
     const products = productIds.length
       ? await ProductModel.find({ _id: { $in: productIds } })
-        .select("_id title slug sku images imageUrls thumbnail thumbnailUrl image imageUrl")
+        .select("_id title slug sku images commonImages imageUrls thumbnail thumbnailUrl image imageUrl variants")
         .lean()
       : [];
     const productById = new Map(products.map((product) => [String(product._id), product]));
@@ -945,7 +911,8 @@ class PlatformService {
         ? profileBuyerName
         : storedBuyerName || buyerNameFromUser(user) || "Verified Buyer";
       const productName = product?.title || product?.name || product?.sku || "";
-      const productImage = productImageFromProduct(product);
+      const productImages = productImagesFromProduct(product);
+      const productImage = productImages[0] || "";
       return {
         ...review,
         buyerName,
@@ -961,6 +928,7 @@ class PlatformService {
           : null,
         productName,
         productImage,
+        productImages,
         product: product
           ? {
               id: String(product._id),
@@ -968,6 +936,7 @@ class PlatformService {
               slug: product.slug || "",
               sku: product.sku || "",
               image: productImage,
+              images: productImages,
             }
           : review.product || null,
       };
@@ -1108,7 +1077,8 @@ class PlatformService {
     const productMap = new Map(products.map((product) => [String(product._id), product]));
     const items = groupedReviews.map((summary) => {
       const product = productMap.get(String(summary._id)) || {};
-      const productImage = productImageFromProduct(product);
+      const productImages = productImagesFromProduct(product);
+      const productImage = productImages[0] || "";
       const averageRating = Number(summary.averageRating || product.rating || 0);
       return {
         productId: String(summary._id),
@@ -1119,6 +1089,8 @@ class PlatformService {
         slug: product.slug || "",
         image: productImage,
         productImage,
+        productImages,
+        images: productImages,
         sellerId: product.sellerId || "",
         organizationId: product.organizationId || "",
         averageRating: Number(averageRating.toFixed(1)),
@@ -1134,6 +1106,7 @@ class PlatformService {
           slug: product.slug || "",
           sku: product.sku || "",
           image: productImage,
+          images: productImages,
         },
       };
     });
@@ -1283,6 +1256,7 @@ class PlatformService {
         slug: product.slug || "",
         sku: product.sku || "",
         image: productImageFromProduct(product),
+        images: productImagesFromProduct(product),
         sellerId: product.sellerId || "",
         organizationId: product.organizationId || "",
         rating: Number(product.rating || product.averageRating || product.avgRating || 0),

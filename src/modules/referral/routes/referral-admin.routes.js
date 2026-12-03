@@ -4,8 +4,10 @@ const {
 } = require("../controllers/referral-admin.controller");
 const { catchErrors } = require("../../../shared/middleware/catch-errors");
 const { checkInput } = require("../../../shared/middleware/check-input");
+const { allowPermissions } = require("../../../shared/middleware/access");
 const {
   listInfluencersSchema,
+  deleteInfluencerSchema,
   listBrandAssociatesByParentSchema,
   listProductAmountsSchema,
   upsertProductAmountSchema,
@@ -38,6 +40,8 @@ const {
 
 const referralAdminRoutes = express.Router();
 const referralAdminController = new ReferralAdminController();
+referralAdminRoutes.delete("/influencers/:influencerId", allowPermissions("referral:delete"),
+  checkInput(deleteInfluencerSchema), catchErrors(referralAdminController.deleteInfluencer));
 
 referralAdminRoutes.get(
   "/product-amounts",

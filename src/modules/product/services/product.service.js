@@ -4290,9 +4290,24 @@ class ProductService {
         "brand", "sku", "color", "hsnCode", "productFamilyCode", "tags",
         "attributes.color", "variants.attributes.color",
       ];
-      // Require every word, allowing different order and matches across fields.
-      for (const token of new Set(term.split(/\s+/))) {
-        const regex = new RegExp(escapeRegExp(token), "i");
+      // Treat punctuation/spacing as interchangeable: t-shirt, t shirt and
+      // tshirt should resolve the same catalog records.
+      const tokens = term.split(/\s+/).flatMap((token) => {
+        const compact = token.replace(/[^a-z0-9]/gi, "");
+        if (!compact || compact === token) return [token];
+        return [token, compact];
+      });
+      // Common catalog spelling: "tshirt" is usually stored as "t-shirt"
+      // or "t shirt". Add the explicit flexible variant as well as the
+      // generic punctuation-tolerant token regex below.
+      if (/^tshirts?$/i.test(term.replace(/[^a-z0-9]/gi, ""))) {
+        tokens.push("t[-_\\s]*shirts?");
+      }
+      for (const token of new Set(tokens)) {
+        const pattern = token.includes("[-_")
+          ? token
+          : token.replace(/[a-z0-9]/gi, (char) => `${escapeRegExp(char)}[-_\\s]*`);
+        const regex = new RegExp(pattern, "i");
         addFilter({ $or: fields.map((field) => ({ [field]: regex })) });
       }
     }
@@ -4576,9 +4591,15 @@ class ProductService {
       applyPublicProductFilter({ title: exactTitle }),
     ).select("_id").lean() : null;
     const [categories, exactProduct] = await Promise.all([categoriesPromise, exactProductPromise]);
-    const { term, scopes } = resolveCategorySearchScope(
+    const { term: resolvedTerm, scopes } = resolveCategorySearchScope(
       exactProduct ? { ...query, q: "" } : query, categories,
     );
+    // Canonicalize the common compact spelling before building either the
+    // Elasticsearch or Mongo query. This also covers deployments whose
+    // existing index analyzer tokenizes `t-shirt` as two terms.
+    const term = /^(?:tshirts?)$/i.test(String(resolvedTerm || "").replace(/[^a-z0-9]/gi, ""))
+      ? "t-shirt"
+      : resolvedTerm;
     const selectedColor = query.color || query.attr_color || query["attribute.color"];
     const scopedQuery = { ...query, q: term, category: undefined, categoryId: undefined, categorySlug: undefined,
       color: undefined, attr_color: undefined, "attribute.color": undefined };

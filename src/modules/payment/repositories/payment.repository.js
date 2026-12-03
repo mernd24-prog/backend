@@ -87,6 +87,17 @@ class PaymentRepository {
     return payment || null;
   }
 
+  listOrderPayments(orderId, buyerId) {
+    return knex("payments").where({ order_id: orderId, buyer_id: buyerId }).orderBy("created_at", "asc");
+  }
+
+  pendingGatewayOrders(limit = 25) {
+    return knex("payments").where("provider", "razorpay").whereIn("status", ["initiated", "authorized", "failed"])
+      .whereNotNull("provider_order_id").where("created_at", ">", new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
+      .orderBy("updated_at", "asc").limit(limit);
+  }
+  touchPayment(id) { return knex("payments").where({ id }).update({ updated_at: knex.fn.now() }); }
+
   async findByProviderOrderId(providerOrderId) {
     const [payment] = await knex("payments")
       .where("provider_order_id", providerOrderId)
@@ -143,15 +154,17 @@ class PaymentRepository {
     const id = uuidv4();
     const { rows } = await postgresPool.query(
       `INSERT INTO payment_webhook_events
-        (id, provider, provider_event_id, event_type, payment_id, order_id, status, payload)
-       VALUES ($1, $2, $3, $4, $5, $6, 'processing', $7::jsonb)
+        (id, provider, provider_event_id, event_type, payment_id, order_id, status, payload, processing_started_at, processing_token)
+       VALUES ($1, $2, $3, $4, $5, $6, 'processing', $7::jsonb, NOW(), $1)
        ON CONFLICT (provider, provider_event_id)
        DO UPDATE SET
          status = 'processing',
          payment_id = EXCLUDED.payment_id,
          order_id = EXCLUDED.order_id,
-         payload = EXCLUDED.payload
+         payload = EXCLUDED.payload,
+         processing_started_at = NOW(), processing_token = EXCLUDED.processing_token, updated_at = NOW()
        WHERE payment_webhook_events.status = 'failed'
+         OR (payment_webhook_events.status = 'processing' AND COALESCE(payment_webhook_events.processing_started_at, payment_webhook_events.created_at) < NOW() - INTERVAL '5 minutes')
        RETURNING *`,
       [
         id,
@@ -166,11 +179,13 @@ class PaymentRepository {
     return rows[0] || null;
   }
 
-  async completeWebhookEvent(provider, providerEventId, status, errorMessage = null) {
+  async completeWebhookEvent(provider, providerEventId, status, errorMessage = null, processingToken = null) {
     const [event] = await knex("payment_webhook_events")
       .where({ provider, provider_event_id: providerEventId })
+      .modify((builder) => { if (processingToken) builder.where("processing_token", processingToken); })
       .update({
         status,
+        updated_at: knex.fn.now(),
         payload: knex.raw(
           "COALESCE(payload, '{}'::jsonb) || ?::jsonb",
           [JSON.stringify(errorMessage ? { processingError: errorMessage } : {})],
@@ -178,6 +193,12 @@ class PaymentRepository {
       })
       .returning("*");
     return event || null;
+  }
+
+  recoverableWebhookEvents(limit = 25) {
+    return knex("payment_webhook_events").where((builder) => builder.where("status", "failed")
+      .orWhere((query) => query.where("status", "processing").whereRaw("COALESCE(processing_started_at, created_at) < NOW() - INTERVAL '5 minutes'")))
+      .orderBy("updated_at", "asc").limit(limit);
   }
 
   async updatePaymentStatus(paymentId, payload, event = null) {
@@ -193,6 +214,7 @@ class PaymentRepository {
       const [payment] = await updateQuery
         .update({
           status: payload.status,
+          updated_at: knex.fn.now(),
           provider_payment_id: payload.providerPaymentId || knex.raw("COALESCE(provider_payment_id, ?)", [null]),
           verification_method: payload.verificationMethod || knex.raw("COALESCE(verification_method, ?)", [null]),
           metadata: knex.raw("COALESCE(metadata, '{}'::jsonb) || ?::jsonb", [JSON.stringify(payload.metadata || {})]),
@@ -219,6 +241,7 @@ class PaymentRepository {
   }
 
   async listPaymentsForAdmin({
+    reviewRequired = null,
     status = null,
     provider = null,
     buyerId = null,
@@ -234,6 +257,9 @@ class PaymentRepository {
     const values = [];
     const clauses = [];
     let index = 1;
+    if (reviewRequired === true || reviewRequired === "true") {
+      clauses.push("EXISTS (SELECT 1 FROM jsonb_each(COALESCE(metadata->'captureReviews', '{}'::jsonb)) AS review WHERE review.value->>'status' <> 'resolved')");
+    }
 
     if (status) {
       clauses.push(`status = $${index++}`);

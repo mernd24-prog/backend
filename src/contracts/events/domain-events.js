@@ -41,6 +41,7 @@ const DOMAIN_EVENTS = {
   SELLER_ORGANIZATION_STATUS_UPDATED_V1: "seller.organization_status_updated.v1",
   NOTIFICATION_CREATED_V1: "notification.created.v1",
   SELLER_PAYOUT_STATUS_UPDATED_V1: "seller.payout_status_updated.v1",
+  SELLER_BANK_VERIFICATION_UPDATED_V1: "seller.bank_verification_updated.v1",
   DEAL_CREATED_V1: "deal.created.v1",
   DEAL_UPDATED_V1: "deal.updated.v1",
   DEAL_SUBMITTED_V1: "deal.submitted.v1",

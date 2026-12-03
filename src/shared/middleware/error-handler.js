@@ -163,8 +163,10 @@ function errorHandler(error, req, res, next) {
       { err: error, statusCode, errorCode: code || "INTERNAL_ERROR" },
       `${req.method} ${req.originalUrl || req.url} -> ${statusCode} ${code || "INTERNAL_ERROR"}: ${message}`,
     );
-    const profileImageError = error.name === "AppError" && ["PROFILE_IMAGE_UNAVAILABLE", "PROFILE_IMAGE_UPLOAD_FAILED"].includes(code);
-    if (!postgresResult && !profileImageError) message = "An unexpected error occurred. Please try again later.";
+    const userFacingAppError = error.name === "AppError" && [
+      "PROFILE_IMAGE_UNAVAILABLE", "PROFILE_IMAGE_UPLOAD_FAILED", "BANK_VERIFICATION_UNAVAILABLE",
+    ].includes(code);
+    if (!postgresResult && !userFacingAppError) message = "An unexpected error occurred. Please try again later.";
   } else {
     req.log?.warn(
       {

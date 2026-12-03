@@ -4,6 +4,8 @@ const { createQueue } = require("../../../shared/queues/queue-factory");
 const { env } = require("../../../config/env");
 const { ProductRepository } = require("../../product/repositories/product.repository");
 const { StockNotificationRepository } = require("../repositories/stock-notification.repository");
+const { ProductModel } = require("../../product/models/product.model");
+const { productImagesFromProduct } = require("../../../shared/domain/product-media");
 
 const SELLER_ROLES = new Set(["seller", "seller-admin", "seller-sub-admin"]);
 let notificationQueue;
@@ -14,11 +16,7 @@ const toPlain = (value = {}) =>
   value?.toObject ? value.toObject({ depopulate: true, flattenMaps: true }) : value;
 
 const getFirstImage = (product = {}, variant = null) => {
-  const variantImage = Array.isArray(variant?.images) ? variant.images.find(Boolean) : "";
-  if (variantImage) return variantImage;
-  if (Array.isArray(product.images)) return product.images.find(Boolean) || "";
-  if (Array.isArray(product.commonImages)) return product.commonImages.find(Boolean) || "";
-  return product.image || product.thumbnail || "";
+  return productImagesFromProduct(product, variant)[0] || "";
 };
 
 const getVariantTitle = (variant = {}) => {
@@ -109,6 +107,7 @@ class StockNotificationService {
       price: payload.price ?? null,
       metadata: {
         source: "notify_me_modal",
+        productImages: productImagesFromProduct(snapshot.product, snapshot.variant),
       },
     });
     return notification;
@@ -121,7 +120,17 @@ class StockNotificationService {
       if (!sellerId) throw AppError.unauthenticated();
       filters.sellerId = sellerId;
     }
-    return this.stockNotificationRepository.list(filters);
+    const result = await this.stockNotificationRepository.list(filters);
+    const productIds = [...new Set((result.items || []).map(item => String(item.productId || "")).filter(id => /^[a-f\d]{24}$/i.test(id)))];
+    const products = productIds.length ? await ProductModel.find({ _id: { $in: productIds } })
+      .select("_id images commonImages imageUrls thumbnail thumbnailUrl image imageUrl variants").lean() : [];
+    const byId = new Map(products.map(product => [String(product._id), product]));
+    return { ...result, items: (result.items || []).map(item => {
+      const product = byId.get(String(item.productId));
+      const variant = product?.variants?.find(value => String(value._id || value.id) === String(item.variantId));
+      const images = productImagesFromProduct(product || {}, variant);
+      return { ...item, productImages: images.length ? images : item.metadata?.productImages || [item.productImage].filter(Boolean) };
+    }) };
   }
 
   assertSellerCanAccessProduct(actor = {}, product = {}) {

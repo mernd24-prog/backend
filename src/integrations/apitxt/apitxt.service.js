@@ -642,21 +642,7 @@ class ApitxtService {
 
 
 
-  async verifyDrivingLicense(drivingLicenseNumber) {
-
-    const response = await this.client.post(
-      APITXT_ENDPOINTS.VERIFY_DRIVING_LICENSE,
-      {
-        drivingLicenseNumber
-      }
-    );
-
-
-    return mapVerificationResponse(
-      "drivingLicenseNumber",
-      response
-    );
-  }
+  
 
 }
 

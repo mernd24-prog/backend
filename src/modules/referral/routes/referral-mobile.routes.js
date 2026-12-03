@@ -19,12 +19,14 @@ const {
   analyticsQuerySchema,
   updateProfileSchema,
   emptySchema,
+  deleteMyInfluencerAccountSchema,
 } = require("../validation/referral-mobile.validation");
 
 const referralMobileRoutes = express.Router();
 const referralMobileController = new ReferralMobileController();
 
 referralMobileRoutes.use(authenticate);
+referralMobileRoutes.delete("/account", checkInput(deleteMyInfluencerAccountSchema), catchErrors(referralMobileController.deleteMyAccount));
 
 referralMobileRoutes.get(
   "/session",

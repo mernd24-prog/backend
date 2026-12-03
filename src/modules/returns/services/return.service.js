@@ -2071,6 +2071,12 @@ class ReturnServiceClass {
     if (!["qc_passed", "qc_completed", "refund_failed"].includes(returnRequest.status)) {
       throw new AppError("Refund can be processed only after accepted QC", 409);
     }
+    let failedProviderRefundId = null;
+    if (returnRequest.refund?.providerRefundId) {
+      const previousRefund = await this.razorpayProvider.fetchRefund(returnRequest.refund.providerRefundId);
+      if (previousRefund.status !== "failed") return this.syncRefund(returnId, actor);
+      failedProviderRefundId = returnRequest.refund.providerRefundId;
+    }
 
     if (isDoorstepReturn(returnRequest) && !returnRequest.collectionQc?.collectedAt) {
       throw new AppError("Refund requires passing doorstep QC and confirmed collection", 409);
@@ -2099,7 +2105,7 @@ class ReturnServiceClass {
       status: "pending",
       actorId: actor.userId,
       startedAt: new Date(),
-      metadata: {},
+      metadata: { idempotentProviderSubmission: true },
     };
 
     const existingAttempt = await ReturnModel.findOne({
@@ -2113,6 +2119,7 @@ class ReturnServiceClass {
         _id: returnRequest._id,
         status: { $in: ["qc_passed", "qc_completed", "refund_failed"] },
         "refund.status": { $nin: ["pending", "provider_pending", "completed", "manual_review"] },
+        ...(failedProviderRefundId ? { "refund.providerRefundId": failedProviderRefundId } : {}),
         "refund.attempts.idempotencyKey": { $ne: idempotencyKey },
       },
       {
@@ -2127,6 +2134,7 @@ class ReturnServiceClass {
           "refund.idempotencyKey": idempotencyKey,
           "refund.failureReason": "",
           "refund.providerAmount": allocation.providerAmount,
+          ...(failedProviderRefundId ? { "refund.providerRefundId": null, providerRefundId: null } : {}),
           updatedBy: actor.userId || null,
         },
         $push: {
@@ -2163,6 +2171,7 @@ class ReturnServiceClass {
             providerPaymentId: originalPayment.provider_payment_id,
             amount: allocation.providerAmount,
             returnId: String(returnRequest._id),
+            idempotencyKey: attemptId,
             notes: {
               orderId: returnRequest.orderId,
               returnId: String(returnRequest._id),
@@ -2205,11 +2214,12 @@ class ReturnServiceClass {
         attemptId,
       });
     } catch (error) {
-      attemptDoc.status = returnRequest.refund.providerRefundId ? "manual_review" : "failed";
+      const uncertainProvider = allocation.providerAmount > 0 && error.code !== "RAZORPAY_REQUEST_REJECTED";
+      attemptDoc.status = returnRequest.refund.providerRefundId || uncertainProvider ? "manual_review" : "failed";
       attemptDoc.failureReason = error.message;
       attemptDoc.completedAt = new Date();
       returnRequest.status = "refund_failed";
-      returnRequest.refund.status = returnRequest.refund.providerRefundId ? "manual_review" : "failed";
+      returnRequest.refund.status = returnRequest.refund.providerRefundId || uncertainProvider ? "manual_review" : "failed";
       returnRequest.refund.failureReason = error.message;
       returnRequest.lastError = error.message;
       returnRequest.retryCount = Number(returnRequest.retryCount || 0) + 1;
@@ -2237,7 +2247,7 @@ class ReturnServiceClass {
     if (returnRequest.status !== "refund_failed") {
       throw new AppError("Only failed refunds can be retried", 409);
     }
-    if (returnRequest.refund?.status === "manual_review" && returnRequest.refund?.providerRefundId) {
+    if (returnRequest.refund?.status === "manual_review") {
       throw new AppError("Sync the existing provider refund before retrying", 409);
     }
     return this.processRefund(returnId, actor, {
@@ -2255,10 +2265,23 @@ class ReturnServiceClass {
     if (returnRequest.refund?.status === "completed" || returnRequest.refundedAt) {
       throw new AppError("This return has already been refunded", 409, null, "REFUND_ALREADY_COMPLETED");
     }
-    const providerRefundId = returnRequest.refund?.providerRefundId || returnRequest.providerRefundId;
-    if (!providerRefundId) throw new AppError("Provider refund ID is missing", 409);
-    const providerResult = await this.razorpayProvider.fetchRefund(providerRefundId);
     const lastAttempt = returnRequest.refund.attempts[returnRequest.refund.attempts.length - 1];
+    let providerRefundId = returnRequest.refund?.providerRefundId || returnRequest.providerRefundId;
+    let providerResult;
+    if (!providerRefundId && lastAttempt?.metadata?.idempotentProviderSubmission && Number(lastAttempt.providerAmount || 0) > 0) {
+      const payment = await this.orderRepository.findRefundablePaymentByOrderId(returnRequest.orderId);
+      if (!payment?.provider_payment_id) throw new AppError("Original provider payment is unavailable", 409);
+      providerResult = await this.razorpayProvider.createRefund({ providerPaymentId: payment.provider_payment_id,
+        amount: lastAttempt.providerAmount, returnId: String(returnRequest._id), idempotencyKey: lastAttempt.attemptId, notes: {
+          orderId: returnRequest.orderId, returnId: String(returnRequest._id),
+          referenceId: returnRequest.refund.referenceId || `return_${returnRequest._id}`,
+        } });
+      providerRefundId = providerResult.refundId;
+      returnRequest.refund.providerRefundId = providerRefundId;
+      returnRequest.providerRefundId = providerRefundId;
+    }
+    if (!providerRefundId) throw new AppError("Provider refund ID is missing. Reconcile the original provider request before retrying.", 409);
+    if (!providerResult) providerResult = await this.razorpayProvider.fetchRefund(providerRefundId);
     if (lastAttempt) {
       lastAttempt.status = providerResult.status;
       lastAttempt.metadata = providerResult.metadata || {};

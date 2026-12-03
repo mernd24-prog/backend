@@ -424,6 +424,15 @@ class NotificationService {
   }
 
   registerPayoutSubscribers() {
+    eventBus.subscribe(DOMAIN_EVENTS.SELLER_BANK_VERIFICATION_UPDATED_V1, async (event) => {
+      const { sellerId, status, message } = event.payload;
+      if (!sellerId || !["verified", "failed", "review_required"].includes(status)) return;
+      await this.createNotification({ userId: sellerId, channel: "in_app", subject: "Bank verification update",
+        template: message || `Your bank verification is ${String(status).replace(/_/g, " ")}.`,
+        payload: { ...event.payload, eventName: event.eventName, eventId: event.id,
+          recipientType: "seller", targetType: "seller_bank", viewUrl: "/app/my-organizations" },
+        status: "queued", idempotencyKey: `${event.eventName}:${event.id}:${sellerId}:seller:in_app` });
+    });
     eventBus.subscribe(DOMAIN_EVENTS.SELLER_PAYOUT_STATUS_UPDATED_V1, async (event) => {
       const sellerId = event.payload.sellerId;
       if (!sellerId) return;

@@ -1240,6 +1240,9 @@ buildBoxLabelDocument(order = {}, shipment = {}) {
     const resolveReturnDisplayStatus = (returnRequest = {}) => {
       const returnStatus = String(returnRequest.status || "").toLowerCase();
       const refundStatus = String(returnRequest.refund?.status || "").toLowerCase();
+      if (['replacement', 'exchange'].includes(returnRequest.resolution) &&
+        (['replaced', 'replacement_delivered'].includes(returnStatus) || returnRequest.collectionQc?.exchangeCompletedAt ||
+          ['delivered', 'completed'].includes(returnRequest.replacement?.status))) return 'replaced';
       if (["rejected", "qc_failure_upheld", "replaced"].includes(returnStatus)) return null;
       if (returnStatus === "closed" && refundStatus !== "completed") return null;
       if (refundStatus === "completed" || returnStatus === "refunded") return "refunded";
@@ -1274,6 +1277,9 @@ buildBoxLabelDocument(order = {}, shipment = {}) {
       returnNumber: returnRequest.returnNumber || null,
       status: returnRequest.status,
       resolution: returnRequest.resolution,
+      refundAmount: returnRequest.refundAmount ?? null,
+      collectionQc: returnRequest.collectionQc ? { exchangeCompletedAt: returnRequest.collectionQc.exchangeCompletedAt || null } : null,
+      replacement: returnRequest.replacement ? { status: returnRequest.replacement.status || null } : null,
       refund: returnRequest.refund ? {
         status: returnRequest.refund.status || null,
         refundedAmount: Number(returnRequest.refund.refundedAmount || 0),
@@ -1286,6 +1292,7 @@ buildBoxLabelDocument(order = {}, shipment = {}) {
         quantity: Number(entry.quantity || 0),
         requestedQuantity: Number(entry.requestedQuantity || entry.quantity || 0),
         approvedQuantity: Number(entry.approvedQuantity || 0),
+        refundAmount: entry.refundAmount ?? null,
         receivedQuantity: Number(entry.receivedQuantity || 0),
       })),
     });
@@ -1307,6 +1314,7 @@ buildBoxLabelDocument(order = {}, shipment = {}) {
         cancellationMatchesItem(cancellation, item.id),
       );
       const itemReturn = returnRequests.find((returnRequest) => returnMatchesItem(returnRequest, item));
+      const itemReturnEntry = itemReturn?.items?.find((entry) => String(entry.orderItemId || entry.order_item_id || "") === String(item.id));
       const itemReturnStatus = itemReturn ? resolveReturnDisplayStatus(itemReturn) : null;
       const forwardItemStatus = itemOrderStatus(item, { ...order, relations: { ...relations, returns: returnRequests } });
       const itemTimeline = [
@@ -1358,7 +1366,9 @@ buildBoxLabelDocument(order = {}, shipment = {}) {
           id: String(itemReturn._id || itemReturn.id || ""),
           status: itemReturn.status || null,
           refundStatus: itemReturn.refund?.status || null,
-          refundAmount: Number(itemReturn.refund?.refundedAmount || itemReturn.refundAmount || 0),
+          resolution: itemReturn.resolution || "refund",
+          refundAmount: itemReturnEntry?.refundAmount ?? itemReturnEntry?.refund_amount ??
+            (itemReturn.items?.length === 1 ? itemReturn.refundAmount ?? null : null),
         } : null,
         effective_status: forwardItemStatus,
         timeline: itemTimeline,

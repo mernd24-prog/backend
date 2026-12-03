@@ -31,9 +31,9 @@ const rateSchema = Joi.object({
 const listShipmentsSchema = Joi.object({
   body: Joi.object({}).required(),
   query: Joi.object({
-    orderId: uuid,
+    orderId: Joi.string().trim().max(160),
     dealId: uuid,
-    returnId: Joi.string().max(64),
+    returnId: Joi.string().trim().max(160),
     shipmentType: Joi.string().valid("forward", "return"),
     direction: Joi.string().valid("forward", "reverse"),
     sellerId: Joi.string().max(64),

@@ -7,6 +7,8 @@ const { checkInput } = require("../../../shared/middleware/check-input");
 const {
   createPaymentSchema,
   verifyPaymentSchema,
+  reconcilePaymentSchema,
+  captureRefundSchema,
   listPaymentsSchema,
   paymentOptionsSchema,
   paymentParamSchema,
@@ -20,6 +22,15 @@ const { settlementLifecycleService } = require("../../seller/services/settlement
 
 const paymentRoutes = express.Router();
 const paymentController = new PaymentController();
+const { rateLimit } = require("express-rate-limit");
+paymentRoutes.post("/reconcile", authenticate,
+  rateLimit({ windowMs: 60000, limit: 20, standardHeaders: "draft-7", legacyHeaders: false }),
+  checkInput(reconcilePaymentSchema), catchErrors(paymentController.reconcile));
+paymentRoutes.post("/admin/:paymentId/capture-refund", authenticate, allowPermissions("payments:approve"),
+  checkInput(captureRefundSchema), catchErrors(async (req, res) => {
+    const payment = await paymentController.paymentService.refundCaptureReview(req.params.paymentId, req.body.providerPaymentId, { userId: req.auth.sub, role: req.auth.role });
+    res.json({ success: true, data: payment });
+  }));
 
 paymentRoutes.post(
   "/webhooks/razorpay",
