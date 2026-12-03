@@ -103,6 +103,15 @@ class AuthService {
     return [ROLES.SELLER, ROLES.SELLER_SUB_ADMIN].includes(role);
   }
 
+  assertPasswordRecoveryRole(user, portal = "customer") {
+    const role = user?.role;
+    const allowed =
+      (portal === "customer" && role === ROLES.BUYER) ||
+      (portal === "seller" && [ROLES.SELLER, ROLES.SELLER_ADMIN, ROLES.SELLER_SUB_ADMIN].includes(role)) ||
+      (portal === "admin" && [ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.SUB_ADMIN].includes(role));
+    if (!allowed) throw new AppError("No eligible account was found for this email in this portal.", 404);
+  }
+
   getOtpPurposeLabel(purpose) {
     const labels = {
       registration: "Account Registration",
@@ -2081,7 +2090,7 @@ class AuthService {
     return { message: "Email verified successfully", user: updatedUser };
   }
 
-  async sendOtp(payload, requestContext = {}) {
+  async sendOtp(payload, requestContext = {}, recoveryPortal = "customer") {
     const diagnosticId = randomUUID();
     const { email, mobile, purpose = "registration", role } = payload;
 
@@ -2097,9 +2106,7 @@ class AuthService {
         throw new AppError(`${roleLabel} phone number already exists. Please login or use another phone number.`, 409);
       }
     }
-    if (purpose === "forgot_password" && !existingUser) {
-      throw new AppError("User not found", 404);
-    }
+    if (purpose === "forgot_password") this.assertPasswordRecoveryRole(existingUser, recoveryPortal);
     if (purpose === "login") {
       if (!existingUser) {
         throw authError(AUTH_ERROR_CODES.USER_NOT_FOUND, 401);
@@ -2359,8 +2366,11 @@ class AuthService {
     };
   }
 
-  async verifyOtp(payload, requestContext = {}) {
+  async verifyOtp(payload, requestContext = {}, recoveryPortal = "customer") {
     const { email, otp, purpose = "registration", consumeOtp } = payload;
+    if (purpose === "forgot_password") {
+      this.assertPasswordRecoveryRole(await this.authRepository.findUserByEmail(email), recoveryPortal);
+    }
     const otpKey = this.makeOtpKey(email, purpose);
     const verifiedOtpKey = this.makeVerifiedOtpKey(email, purpose);
 
@@ -2369,7 +2379,7 @@ class AuthService {
       env.auth.otpMode === "static" &&
       String(otp || "").trim() === String(env.auth.staticOtp || "").trim();
 
-    if ((!storedOtp || storedOtp !== otp) && !isValidStaticOtp) {
+    if ((!storedOtp || storedOtp !== otp) && (!isValidStaticOtp || purpose === "forgot_password")) {
       throw new AppError("Invalid or expired OTP", 400);
     }
 
@@ -2416,9 +2426,9 @@ class AuthService {
     return this.sendOtp(payload, requestContext);
   }
 
-  async forgotPassword(payload, requestContext = {}) {
+  async forgotPassword(payload, requestContext = {}, recoveryPortal = "customer") {
     const { email } = payload;
-    return this.sendOtp({ email, purpose: "forgot_password" }, requestContext);
+    return this.sendOtp({ email, purpose: "forgot_password" }, requestContext, recoveryPortal);
   }
 
   async influencerForgotPassword(payload, requestContext = {}) {
@@ -2462,18 +2472,16 @@ class AuthService {
     return { message: "Influencer password reset successfully" };
   }
 
-  async resetPassword(payload, requestContext = {}) {
+  async resetPassword(payload, requestContext = {}, recoveryPortal = "customer") {
     const { email, otp, newPassword } = payload;
+    const user = await this.authRepository.findUserByEmail(email);
+    this.assertPasswordRecoveryRole(user, recoveryPortal);
 
     // First verify OTP
     await this.ensureForgotPasswordOtpVerified(email, otp);
 
     // Update password
     const passwordHash = await hashText(newPassword);
-    const user = await this.authRepository.findUserByEmail(email);
-    if (!user) {
-      throw authError(AUTH_ERROR_CODES.USER_NOT_FOUND, 401);
-    }
     await this.assertUserCanAuthenticate(user);
 
     if (user.passwordHash && await checkHash(newPassword, user.passwordHash)) {

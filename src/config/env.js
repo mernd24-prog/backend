@@ -386,6 +386,7 @@ const env = {
     timeoutMs: parsePositiveInteger(process.env.APITXT_TIMEOUT_MS, 5000),
     retries: parsePositiveInteger(process.env.APITXT_RETRIES, 2),
     enabled: readBooleanFlag(["ENABLE_APITXT", "USE_APITXT"], false),
+    aadhaarOtpFlowEnabled: readBooleanFlag(["ENABLE_SELLER_AADHAAR_OTP_FLOW"], true),
     verifyAadhaar: readBooleanFlag(["APITXT_AADHAAR_ENABLED", "APITXT_VERIFY_AADHAAR"], false),
     verifyPan: readBooleanFlag(["APITXT_PAN_ENABLED", "APITXT_VERIFY_PAN"], false),
     verifyGst: readBooleanFlag(["APITXT_GST_ENABLED", "APITXT_VERIFY_GST"], false),

@@ -85,6 +85,15 @@ authRoutes.post("/verify-otp", checkInput(verifyOtpSchema), catchErrors(authCont
 authRoutes.post("/resend-otp", checkInput(resendOtpSchema), catchErrors(authController.resendOtp));
 authRoutes.post("/forgot-password", checkInput(forgotPasswordSchema), catchErrors(authController.forgotPassword));
 authRoutes.post("/reset-password", checkInput(resetPasswordSchema), catchErrors(authController.resetPassword));
+for (const portal of ["seller", "admin"]) {
+  const scopeRecovery = (req, res, next) => {
+    req.recoveryPortal = portal;
+    next();
+  };
+  authRoutes.post(`/${portal}/forgot-password`, checkInput(forgotPasswordSchema), scopeRecovery, catchErrors(authController.forgotPassword));
+  authRoutes.post(`/${portal}/verify-reset-otp`, checkInput(verifyOtpSchema), scopeRecovery, catchErrors(authController.verifyOtp));
+  authRoutes.post(`/${portal}/reset-password`, checkInput(resetPasswordSchema), scopeRecovery, catchErrors(authController.resetPassword));
+}
 authRoutes.post("/change-password", authenticate, checkInput(changePasswordSchema), catchErrors(authController.changePassword));
 authRoutes.post("/profile-email/send-otp", authenticate, checkInput(profileEmailOtpSchema), catchErrors(authController.sendProfileEmailOtp));
 authRoutes.post("/profile-email/verify-otp", authenticate, checkInput(verifyProfileEmailOtpSchema), catchErrors(authController.verifyProfileEmailOtp));

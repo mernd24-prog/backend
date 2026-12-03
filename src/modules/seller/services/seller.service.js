@@ -822,6 +822,7 @@ class SellerService {
     await this.assertAadhaarAvailableForSeller(sellerId, normalizedPayload.aadhaarNumber);
     const existingKyc = await this.sellerRepository.findKycBySellerId(sellerId);
     if (
+      env.apitxt.aadhaarOtpFlowEnabled &&
       this.kycVerificationService.enabled &&
       this.kycVerificationService.verifyAadhaar &&
       normalizedPayload.aadhaarNumber &&
@@ -976,7 +977,8 @@ class SellerService {
       ? this.parseJsonObject(existingKyc.aadhaar_verification_response)
       : null;
     const aadhaarPrefill =
-      existingKyc?.aadhaar_verified === true
+      existingKyc?.aadhaar_verified === true &&
+      String(existingKyc.aadhaar_number || "") === normalizedPayload.aadhaarNumber
         ? this.getAadhaarPrefill(aadhaarVerificationSnapshot)
         : null;
     const gstVerificationSnapshot = gstAlreadyVerified
@@ -1093,6 +1095,9 @@ class SellerService {
   }
 
   async sendAadhaarOtp(payload = {}, actor) {
+    if (!env.apitxt.aadhaarOtpFlowEnabled) {
+      throw new AppError("Aadhaar OTP verification is temporarily unavailable.", 409, null, "AADHAAR_OTP_DISABLED");
+    }
     const sellerId = this.getSellerId(actor);
     const aadhaarNumber = sellerOrganizationService.normalizeDigits(payload.aadhaarNumber);
 
@@ -1299,6 +1304,9 @@ class SellerService {
   }
 
   async verifyAadhaarOtp(payload = {}, actor) {
+    if (!env.apitxt.aadhaarOtpFlowEnabled) {
+      throw new AppError("Aadhaar OTP verification is temporarily unavailable.", 409, null, "AADHAAR_OTP_DISABLED");
+    }
     const sellerId = this.getSellerId(actor);
     const referenceId = String(payload.reference_id || payload.referenceId || "").trim();
     const otp = String(payload.otp || "").trim();

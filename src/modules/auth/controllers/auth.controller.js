@@ -110,7 +110,9 @@ class AuthController {
   };
 
   verifyOtp = async (req, res) => {
-    const result = await this.authService.verifyOtp(req.body, getRequestInfo(req));
+    const portal = req.recoveryPortal;
+    const payload = portal ? { ...req.body, purpose: "forgot_password" } : req.body;
+    const result = await this.authService.verifyOtp(payload, getRequestInfo(req), portal);
     res.json(okResponse(result));
   };
 
@@ -132,12 +134,12 @@ class AuthController {
   };
 
   forgotPassword = async (req, res) => {
-    const result = await this.authService.forgotPassword(req.body, getRequestInfo(req));
+    const result = await this.authService.forgotPassword(req.body, getRequestInfo(req), req.recoveryPortal);
     res.json(okResponse(result));
   };
 
   resetPassword = async (req, res) => {
-    const result = await this.authService.resetPassword(req.body, getRequestInfo(req));
+    const result = await this.authService.resetPassword(req.body, getRequestInfo(req), req.recoveryPortal);
     res.json(okResponse(result));
   };
 
