@@ -270,12 +270,12 @@ class CaAnalyticsService {
       if (filters.status) builder.where("p.status", filters.status);
       this.applySearch(builder, filters, ["o.order_number", "p.id", "p.provider_payment_id"]);
     } else if (["refunds", "platform-revenue", "seller-payable", "tcs-tds"].includes(type)) {
-      builder = knex("seller_commissions as sc").select("sc.id", "sc.created_at", "sc.order_id", "sc.seller_id", "sc.organization_id", "sc.amount as gross_amount", "sc.commission_amount", "sc.tax_amount as commission_gst", "sc.refund_amount", "sc.net_amount", "sc.status", knex.raw(`${jsonNumber("sc.metadata", "gstTcsAmount")} AS gst_tcs`), knex.raw(`${jsonNumber("sc.metadata", "incomeTaxTdsAmount")} AS income_tax_tds`))
+      builder = knex("seller_commissions as sc").leftJoin("orders as o", "o.id", "sc.order_id").select("o.order_number", "sc.id", "sc.created_at", "sc.order_id", "sc.seller_id", "sc.organization_id", "sc.amount as gross_amount", "sc.commission_amount", "sc.tax_amount as commission_gst", "sc.refund_amount", "sc.net_amount", "sc.status", knex.raw(`${jsonNumber("sc.metadata", "gstTcsAmount")} AS gst_tcs`), knex.raw(`${jsonNumber("sc.metadata", "incomeTaxTdsAmount")} AS income_tax_tds`))
         .modify((q) => this.applyDates(q, filters, "sc.created_at"));
       this.applyCommissionScope(builder, filters);
       if (type === "refunds") builder.where("sc.refund_amount", ">", 0);
       if (filters.status) builder.where("sc.status", filters.status);
-      this.applySearch(builder, filters, ["sc.order_id", "sc.seller_id"]);
+      this.applySearch(builder, filters, ["o.order_number", "sc.order_id", "sc.seller_id"]);
     } else if (type === "payouts") {
       builder = knex("seller_payouts as sp").select("sp.*").modify((q) => this.applyDates(q, filters, "sp.created_at"));
       if (filters.sellerId) builder.where("sp.seller_id", filters.sellerId);
@@ -283,11 +283,11 @@ class CaAnalyticsService {
       if (filters.status) builder.where("sp.status", filters.status);
       this.applySearch(builder, filters, ["sp.id", "sp.seller_id", "sp.payment_reference"]);
     } else if (type === "gst") {
-      builder = knex("tax_invoices as ti").select("ti.id", "ti.invoice_number", "ti.invoice_type", "ti.order_id", "ti.seller_id", "ti.organization_id", "ti.place_of_supply", "ti.taxable_amount", "ti.cgst_amount", "ti.sgst_amount", "ti.igst_amount", "ti.total_amount", "ti.issued_at")
+      builder = knex("tax_invoices as ti").leftJoin("orders as o", "o.id", "ti.order_id").select("o.order_number", "ti.id", "ti.invoice_number", "ti.invoice_type", "ti.order_id", "ti.seller_id", "ti.organization_id", "ti.place_of_supply", "ti.taxable_amount", "ti.cgst_amount", "ti.sgst_amount", "ti.igst_amount", "ti.total_amount", "ti.issued_at")
         .modify((q) => this.applyDates(q, filters, "ti.issued_at"));
       if (filters.sellerId) builder.where("ti.seller_id", filters.sellerId);
       if (filters.organizationId) builder.where("ti.organization_id", filters.organizationId);
-      this.applySearch(builder, filters, ["ti.invoice_number", "ti.order_id", "ti.seller_id"]);
+      this.applySearch(builder, filters, ["o.order_number", "ti.invoice_number", "ti.order_id", "ti.seller_id"]);
     } else {
       builder = knex("payment_provider_transactions as ppt").select("ppt.*").where("ppt.provider", "razorpay").modify((q) => this.applyDates(q, filters, "ppt.occurred_at"));
       if (filters.status) builder.where("ppt.status", filters.status);
