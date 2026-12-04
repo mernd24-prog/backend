@@ -24,8 +24,10 @@ class ApitxtSmsProvider {
         channel: "sms",
         templateId: providerTemplate?.referenceId || template.templateId,
         validityMinutes: message.variables.validityMinutes,
-        // Login DLT text has a fixed 10-minute validity, with OTP as its only variable.
-        validityParameter: templateKey === "LOGIN_OTP" ? undefined : this.config.otpValidityParameter,
+        // Login and registration templates use fixed validity text; only OTP varies.
+        validityParameter: ["LOGIN_OTP", "REGISTER_OTP", "SELLER_REGISTER_OTP"].includes(templateKey)
+          ? undefined
+          : this.config.otpValidityParameter,
         country: this.config.country,
       });
     }
