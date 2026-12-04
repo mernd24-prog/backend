@@ -422,6 +422,14 @@ const env = {
         referenceId: cleanEnvValue(process.env.APITXT_LOGIN_OTP_REFERENCE_ID || ""),
         name: cleanEnvValue(process.env.APITXT_LOGIN_OTP_TEMPLATE_NAME || ""),
       },
+      REGISTER_OTP: {
+        referenceId: cleanEnvValue(process.env.APITXT_REGISTER_OTP_REFERENCE_ID || ""),
+        name: cleanEnvValue(process.env.APITXT_REGISTER_OTP_TEMPLATE_NAME || ""),
+      },
+      SELLER_REGISTER_OTP: {
+        referenceId: cleanEnvValue(process.env.APITXT_SELLER_REGISTER_OTP_REFERENCE_ID || ""),
+        name: cleanEnvValue(process.env.APITXT_SELLER_REGISTER_OTP_TEMPLATE_NAME || ""),
+      },
     },
     otpValidityParameter: cleanEnvValue(process.env.APITXT_OTP_VALIDITY_PARAMETER || ""),
     templateIds: {
