@@ -2380,6 +2380,29 @@ renderBoxLabelPdf(document = {}) {
         commands.push(`${r} ${g} ${b} rg`, `${x} ${y} ${width} ${height} re f`);
       };
       const money = (value) => `${currency} ${Number(value || 0).toFixed(2)}`;
+      const amountInWords = (value) => {
+        const number = Math.round(Number(value || 0) * 100) / 100;
+        const ones = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+        const tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+        const underThousand = (n) => {
+          if (n < 20) return ones[n];
+          if (n < 100) return `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ""}`;
+          return `${ones[Math.floor(n / 100)]} hundred${n % 100 ? ` ${underThousand(n % 100)}` : ""}`;
+        };
+        const integer = Math.floor(Math.abs(number));
+        const groups = [];
+        const crore = Math.floor(integer / 10000000);
+        const lakh = Math.floor((integer % 10000000) / 100000);
+        const thousand = Math.floor((integer % 100000) / 1000);
+        const remainder = integer % 1000;
+        if (crore) groups.push(`${underThousand(crore)} crore`);
+        if (lakh) groups.push(`${underThousand(lakh)} lakh`);
+        if (thousand) groups.push(`${underThousand(thousand)} thousand`);
+        if (remainder || !groups.length) groups.push(underThousand(remainder));
+        const paise = Math.round((Math.abs(number) - integer) * 100);
+        const words = `${number < 0 ? "minus " : ""}${groups.join(" ")} rupees${paise ? ` and ${underThousand(paise)} paise` : ""} only`;
+        return words.charAt(0).toUpperCase() + words.slice(1);
+      };
       const reversalMoney = (value) => `-${money(Math.abs(Number(value || 0)))}`;
       const reversalQty = (value) => {
         const num = Number(value ?? 0);
@@ -2689,13 +2712,13 @@ renderBoxLabelPdf(document = {}) {
           text(`Remaining customer-paid balance: ${money(amounts.remainingCustomerBalance || 0)}`, 355, totalY - 48, 7.5);
         }
         if (!isCreditNote && isSellerCustomer && Number(amounts.customerPaidTowardInvoiceAmount || 0) > 0) {
-          text(`Tax invoice value: ${money(invoiceValue)}`, 355, totalY - 16, 7.5);
+          textBoxLines(`Tax invoice value: ${money(invoiceValue)}`, 355, totalY - 16, contentRightEdge - 355, 7.5, false, 2, 9);
         }
         if (!isCreditNote && isSellerCustomer && sellerShippingAmount > 0) {
-          text("Product table excludes shipping; shipping is shown in summary and settled to seller.", 355, totalY - 29, 7);
+          textBoxLines("Product table excludes shipping; shipping is shown in summary and settled to seller.", 355, totalY - 29, contentRightEdge - 355, 7, false, 3, 8);
         }
         if (!isCreditNote && platformFeeIsInclusive) {
-          text(`Platform fee is GST-inclusive. Gross fee: ${money(rawCustomerPlatformFeeAmount)}`, 355, totalY - 16, 7.5);
+          textBoxLines(`Platform fee is GST-inclusive. Gross fee: ${money(rawCustomerPlatformFeeAmount)}`, 355, totalY - 16, contentRightEdge - 355, 7.5, false, 2, 9);
         }
         const contribution = isOrderReceipt ? 0 : Number(amounts.marketplaceFundedDiscountAmount || 0);
         const partnerContribution = Number(amounts.paymentPartnerFundedDiscountAmount || 0);
@@ -2709,7 +2732,8 @@ renderBoxLabelPdf(document = {}) {
           ].filter(Boolean).join(" · ");
           text(`Payment allocation: ${compact(allocation, 78)}`, 40, 188, 7.5);
         }
-        text(isCreditNote ? "Amount in words: As per the customer refund / total credit shown above." : "Amount in words: As per the grand total shown above.", 40, 174, 8);
+        const amountWords = amountInWords(isCreditNote ? amounts.customerRefundAmount : total);
+        textBoxLines(`Amount in words: ${amountWords}`, 40, 174, 290, 8, false, 2, 10);
         text(isCreditNote ? "This document reverses the referenced invoice values only; refund settlement may be processed separately." : "Payment status and transaction reference are available in the order details.", 40, 159, 8);
         line(contentLeftEdge, 138, contentRightEdge, 138, 0.8);
         text(isCreditNote
