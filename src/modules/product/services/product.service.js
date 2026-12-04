@@ -343,7 +343,7 @@ class ProductService {
         ? false
         : (source.returnable ?? source.eligible ?? true);
     const returnWindowDays = returnable
-      ? Math.max(Number(source.returnWindowDays ?? source.days ?? 0), 0)
+      ? Math.max(Number((source.returnWindowDays ?? source.days ?? 7) || 7), 0)
       : 0;
 
     return {

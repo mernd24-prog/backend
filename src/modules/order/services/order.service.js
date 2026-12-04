@@ -1,3 +1,5 @@
+const { lockForItem, activeRequestLocks } = require("../../../shared/domain/order-request-lock");
+const { withOrderActionLock, assertNoActiveRequests, loadRequestLocks } = require("../../../shared/domain/order-action-guard");
 const { itemOrderStatus } = require("../../../shared/domain/order-presentation");
 const { groupKey, forwardDeliveryProgress, manifestLines, shipmentMatchesItem: matchesForwardItem } = require("../../../shared/domain/order-fulfillment");
 const { CLOSED_RETURN_STATUSES } = require("../../../shared/domain/return-lifecycle");
@@ -229,7 +231,8 @@ class OrderService {
 
     const metadata = this.normalizeJson(order.metadata, {});
     const tracking = trackingInfo || metadata.tracking || {};
-    const itemsBySeller = this.groupOrderItemsBySeller(order.items || []);
+    const requestLocks = await loadRequestLocks(this.orderRepository, orderId);
+    const itemsBySeller = this.groupOrderItemsBySeller((order.items || []).filter((item) => !lockForItem(item, requestLocks)));
     const fulfillmentItems = await this.getRequestAwareFulfillmentItems(order);
     const fulfillmentById = new Map(fulfillmentItems.map((item) => [String(item.orderItemId), item]));
     const actorIsSeller = ["seller", "seller-admin", "seller-sub-admin"].includes(actor.role);
@@ -284,6 +287,7 @@ class OrderService {
       this.orderRepository.listCancellationsByOrderId(order.id),
       ReturnModel.find({ orderId: String(order.id), status: { $nin: ["rejected", "qc_failure_upheld"] } }).lean(),
     ]);
+    const requestLocks = activeRequestLocks(cancellations, returns);
     const blocked = new Map();
     const add = (itemId, quantity) => {
       const key = String(itemId || "");
@@ -302,7 +306,7 @@ class OrderService {
     return (order.items || []).map((item) => {
       const ordered = Math.max(Number(item.quantity || 0), 0);
       const cancelled = Math.max(Number(item.cancelled_quantity || item.cancelledQuantity || 0), 0);
-      const requested = Math.max(Number(blocked.get(String(item.id)) || 0), 0);
+      const requested = lockForItem(item, requestLocks) ? ordered : Math.max(Number(blocked.get(String(item.id)) || 0), 0);
       return {
         orderItemId: item.id,
         productId: item.product_id || item.productId,
@@ -325,13 +329,18 @@ class OrderService {
   }
 
   async ensureShipmentsForOrder(orderId, actor = {}, reason = "order_created") {
+    return withOrderActionLock(this.orderRepository, orderId, () => this.ensureShipmentsForOrderLocked(orderId, actor, reason));
+  }
+
+  async ensureShipmentsForOrderLocked(orderId, actor = {}, reason = "order_created") {
     const order = await this.orderRepository.findByIdWithItems(orderId);
     if (!order || [ORDER_STATUS.CANCELLED, ORDER_STATUS.PAYMENT_FAILED].includes(order.status)) return;
     const paidForFulfillment = order.payment_status === PAYMENT_STATUS.CAPTURED ||
       (order.payment_provider === PAYMENT_PROVIDER.COD && order.payment_status === PAYMENT_STATUS.AUTHORIZED);
     if (!paidForFulfillment) return;
 
-    const itemsBySeller = this.groupOrderItemsBySeller(order.items || []);
+    const requestLocks = await loadRequestLocks(this.orderRepository, orderId);
+    const itemsBySeller = this.groupOrderItemsBySeller((order.items || []).filter((item) => !lockForItem(item, requestLocks)));
     for (const group of itemsBySeller.values()) {
       const { sellerId, organizationId, items: sellerItems } = group;
       const fulfillment = this.getFulfillmentSnapshotForItems(sellerItems);
@@ -1637,6 +1646,10 @@ const sellerPayoutAmount = Number(
   }
 
   async updateOrderStatus(orderId, nextStatus, actor) {
+    return withOrderActionLock(this.orderRepository, orderId, () => this.updateOrderStatusLocked(orderId, nextStatus, actor));
+  }
+
+  async updateOrderStatusLocked(orderId, nextStatus, actor) {
     const order = await this.orderRepository.findById(orderId);
     if (!order) {
       throw AppError.notFound("Order");
@@ -1656,6 +1669,17 @@ const sellerPayoutAmount = Number(
       ORDER_STATUS.DELIVERED,
       ORDER_STATUS.FULFILLED,
     ];
+
+    const recordingPayment = actor.source === "payment-module" && [ORDER_STATUS.CONFIRMED, ORDER_STATUS.PAYMENT_FAILED].includes(nextStatus);
+    if (!recordingPayment) {
+      const detailedOrder = await this.orderRepository.findByIdWithItems(orderId);
+      const sellerActor = ["seller", "seller-admin", "seller-sub-admin"].includes(actor.role);
+      const sellerId = String(actor.ownerSellerId || actor.sellerId || actor.userId || "");
+      const affectedItems = (detailedOrder.items || []).filter((item) => !sellerActor ||
+        (String(item.seller_id || item.sellerId || "") === sellerId &&
+          (!actor.organizationId || String(item.organization_id || item.organizationId || "") === String(actor.organizationId))));
+      await assertNoActiveRequests(this.orderRepository, orderId, affectedItems);
+    }
 
     const effectivePaymentStatus = actor.paymentStatus || order.payment_status;
     const paidForFulfillment = effectivePaymentStatus === PAYMENT_STATUS.CAPTURED ||

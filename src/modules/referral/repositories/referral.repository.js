@@ -1,3 +1,4 @@
+const { ProductModel } = require("../../product/models/product.model");
 const { summarizeWalletActivity } = require("../utils/wallet-totals");
 const {
   ReferralModel,
@@ -82,6 +83,11 @@ class ReferralRepository {
   async listProductAmountsForItems(productIds = []) {
     const ids = Array.from(new Set(productIds.map(String).filter(Boolean)));
     return ids.length ? ReferralProductAmountModel.find({ productId: { $in: ids }, active: true }) : [];
+  }
+
+  async getProductForPool(productId) {
+    if (!/^[0-9a-fA-F]{24}$/.test(String(productId))) return null;
+    return ProductModel.findById(productId).select("price salePrice variants").lean();
   }
 
   async upsertProductAmount(payload) {

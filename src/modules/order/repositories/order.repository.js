@@ -1,3 +1,4 @@
+const { attachRequestLocks } = require("../../../shared/domain/order-request-lock");
 const { ReturnModel } = require("../../returns/models/return.model");
 const {
   ReferralCommissionLedgerModel,
@@ -88,7 +89,7 @@ class OrderRepository {
           ? false
           : returnPolicy.returnable ?? returnPolicy.eligible ?? true;
         const returnWindowDays = returnable
-          ? Math.max(Number(returnPolicy.returnWindowDays ?? returnPolicy.days ?? 0), 0)
+          ? Math.max(Number((returnPolicy.returnWindowDays ?? returnPolicy.days ?? 7) || 7), 0)
           : 0;
         return {
         id: uuidv4(),
@@ -1085,7 +1086,7 @@ class OrderRepository {
           returns: grouped.returns.get(String(order.id)) || [],
         },
       };
-      return { ...hydrated, ...orderPresentation(hydrated) };
+      return attachRequestLocks({ ...hydrated, ...orderPresentation(hydrated) });
     });
   }
 

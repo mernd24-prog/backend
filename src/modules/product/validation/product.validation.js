@@ -282,7 +282,7 @@ const warrantySchema = Joi.object({
     returnPolicy.returnable !== false &&
     returnPolicy.eligible !== false;
   const returnWindowDays =
-    returnPolicy.returnWindowDays ?? returnPolicy.days;
+    returnPolicy.returnWindowDays ?? returnPolicy.days ?? 7;
   if (
     returnable &&
     (!Number.isFinite(Number(returnWindowDays)) ||
@@ -291,6 +291,10 @@ const warrantySchema = Joi.object({
       Math.abs(Number(returnWindowDays) * 1440 - Math.round(Number(returnWindowDays) * 1440)) > 1e-7)
   ) {
     return helpers.message({ custom: "Return window must be between 1 minute and 365 days in whole minutes" });
+  }
+
+  if (returnable) {
+    value.returnPolicy = { ...returnPolicy, returnWindowDays, days: returnWindowDays };
   }
 
   if (!enabled) {

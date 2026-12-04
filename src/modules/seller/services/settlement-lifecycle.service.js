@@ -49,7 +49,7 @@ class SettlementLifecycleService {
       String(policy.type || "").toLowerCase() === "non_returnable";
   }
 
-  resolveReturnWindowDays(policy = {}, item = {}, fallbackDays = 0) {
+  resolveReturnWindowDays(policy = {}, item = {}, fallbackDays = 7) {
     const snapshotDefinesEligibility = Object.prototype.hasOwnProperty.call(policy, "returnable") ||
       Object.prototype.hasOwnProperty.call(policy, "eligible");
     if (this.isNonReturnablePolicy(policy) || (!snapshotDefinesEligibility && item.returnable === false)) return 0;
@@ -61,7 +61,7 @@ class SettlementLifecycleService {
   async getPolicy() {
     const settings = await commerceSettingsService.getSettings();
     return {
-      returnWindowDays: Math.max(Number(settings.returns?.defaultWindowDays ?? 0), 0),
+      returnWindowDays: Math.max(Number(settings.returns?.defaultWindowDays ?? 7), 0),
       payoutSchedule: settings.finance?.payoutSchedule || "manual",
       payoutRequiresCapture: settings.cod?.payoutRequiresCapture !== false,
     };

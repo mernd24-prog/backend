@@ -49,9 +49,9 @@ const DEFAULT_SETTINGS = {
   },
   returns: {
     // One platform-owned policy is snapshotted when delivery is verified.
-    defaultWindowDays: 0,
-    allowSellerOverrides: false,
-    maxSellerOverrideDays: 0,
+    defaultWindowDays: 7,
+    allowSellerOverrides: true,
+    maxSellerOverrideDays: 7,
     refundPolicy: {
       shipping: {
         fullCancellation: true,
@@ -108,9 +108,9 @@ const DEFAULT_SETTINGS = {
     payoutManualApprovalRequired: true,
     minimumPayoutAmount: 0,
     shippingPolicy: "reimburse_seller",
-    gstTcsEnabled: false,
+    gstTcsEnabled: true,
     gstTcsRate: 0.5,
-    incomeTaxTdsEnabled: false,
+    incomeTaxTdsEnabled: true,
     incomeTaxTdsRate: 0.1,
   },
 };
@@ -374,9 +374,9 @@ class CommerceSettingsService {
           : Math.max(num(source.cod.maxOrderAmount, 0), 0),
       },
       returns: {
-        defaultWindowDays: Math.min(Math.max(num(source.returns.defaultWindowDays, 0), 0), 60),
-        allowSellerOverrides: bool(source.returns.allowSellerOverrides, false),
-        maxSellerOverrideDays: Math.min(Math.max(num(source.returns.maxSellerOverrideDays, 0), 0), 60),
+        defaultWindowDays: Math.min(Math.max(num(source.returns.defaultWindowDays, 7), 0), 60),
+        allowSellerOverrides: bool(source.returns.allowSellerOverrides, true),
+        maxSellerOverrideDays: Math.min(Math.max(num(source.returns.maxSellerOverrideDays, 7), 0), 60),
         refundPolicy: {
           shipping: normalizeRefundComponentPolicy(
             source.returns.refundPolicy?.shipping,

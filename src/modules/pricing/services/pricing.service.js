@@ -109,7 +109,7 @@ class PricingService {
           ? false
           : productReturnPolicy.returnable ?? productReturnPolicy.eligible ?? true;
         const returnWindowDays = returnable
-          ? Math.max(Number(productReturnPolicy.returnWindowDays ?? productReturnPolicy.days ?? 0), 0)
+          ? Math.max(Number((productReturnPolicy.returnWindowDays ?? productReturnPolicy.days ?? 7) || 7), 0)
           : 0;
         const returnPolicySnapshot = {
           ...productReturnPolicy,

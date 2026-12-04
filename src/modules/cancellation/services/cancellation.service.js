@@ -1,3 +1,5 @@
+const { withOrderActionLock, assertNoActiveRequests } = require("../../../shared/domain/order-action-guard");
+const { selectOrderItems } = require("../../../shared/domain/order-request-lock");
 const crypto = require("crypto");
 const { ReturnModel } = require("../../returns/models/return.model");
 const { v4: uuidv4 } = require("uuid");
@@ -252,6 +254,7 @@ class CancellationService {
   async previewCancellation(orderId, payload = {}, actor = {}) {
     const order = await this.orderRepository.findByIdWithItems(orderId);
     if (!order) throw new AppError("Order not found", 404);
+    await assertNoActiveRequests(this.orderRepository, orderId, selectOrderItems(order, payload.items || []));
     const [returnReservedByItem, cancellationReservedByItem] = await Promise.all([
       this.getReturnReservedQuantities(orderId),
       this.getPendingCancellationReservedQuantities(orderId),
@@ -321,6 +324,10 @@ class CancellationService {
   }
 
   async cancelOrder(orderId, payload = {}, actor = {}) {
+    return withOrderActionLock(this.orderRepository, orderId, () => this.cancelOrderLocked(orderId, payload, actor));
+  }
+
+  async cancelOrderLocked(orderId, payload = {}, actor = {}) {
     const order = await this.orderRepository.findByIdWithItems(orderId);
     if (!order) throw new AppError("Order not found", 404);
     const rtoSettlement = payload.source === "shipment_rto";
@@ -380,6 +387,7 @@ class CancellationService {
         throw new AppError("There are no active items from this seller to cancel", 409);
       }
     }
+    await assertNoActiveRequests(this.orderRepository, orderId, selectOrderItems(order, requestedItems));
     const [returnReservedByItem, cancellationReservedByItem] = await Promise.all([
       this.getReturnReservedQuantities(orderId),
       this.getPendingCancellationReservedQuantities(orderId),
@@ -501,6 +509,12 @@ class CancellationService {
   }
 
   async approveCancellation(cancellationId, payload = {}, actor = {}) {
+    const request = await this.cancellationRepository.findById(cancellationId);
+    if (!request) throw new AppError("Cancellation not found", 404);
+    return withOrderActionLock(this.orderRepository, request.order_id, () => this.approveCancellationLocked(cancellationId, payload, actor));
+  }
+
+  async approveCancellationLocked(cancellationId, payload = {}, actor = {}) {
     let cancellation = await this.cancellationRepository.findById(cancellationId);
     if (!cancellation) throw new AppError("Cancellation not found", 404);
     if (!this.isAdmin(actor) && !this.isSeller(actor)) {
@@ -519,6 +533,9 @@ class CancellationService {
     if (cancellation.status !== "requested") {
       throw new AppError(`Cancellation cannot be approved while it is ${cancellation.status}`, 409);
     }
+    const order = await this.orderRepository.findByIdWithItems(cancellation.order_id);
+    await assertNoActiveRequests(this.orderRepository, cancellation.order_id, selectOrderItems(order, cancellation.items || []),
+      { id: cancellation.id, type: "cancellation" });
     await this.assertApprovalQuantitiesAvailable(cancellation);
     cancellation = await this.cancellationRepository.claimCancellationApproval(cancellationId, actor, payload.note);
     if (!cancellation) throw new AppError("Cancellation request is already being reviewed", 409);
@@ -557,6 +574,12 @@ class CancellationService {
   }
 
   async rejectCancellation(cancellationId, payload = {}, actor = {}) {
+    const request = await this.cancellationRepository.findById(cancellationId);
+    if (!request) throw new AppError("Cancellation not found", 404);
+    return withOrderActionLock(this.orderRepository, request.order_id, () => this.rejectCancellationLocked(cancellationId, payload, actor));
+  }
+
+  async rejectCancellationLocked(cancellationId, payload = {}, actor = {}) {
     const cancellation = await this.cancellationRepository.findById(cancellationId);
     if (!cancellation) throw new AppError("Cancellation not found", 404);
     if (!this.isAdmin(actor) && !this.isSeller(actor)) {

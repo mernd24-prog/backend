@@ -1,3 +1,5 @@
+const { selectOrderItems } = require("../../../shared/domain/order-request-lock");
+const { withOrderActionLock, assertNoActiveRequests } = require("../../../shared/domain/order-action-guard");
 const { isDoorstepReturn, replacementResolution, validateDoorstepInspection, assertDoorstepTracking } = require("../../../shared/domain/doorstep-return");
 const { forwardDeliveryProgress } = require("../../../shared/domain/order-fulfillment");
 const { isOpenReturn } = require("../../../shared/domain/return-lifecycle");
@@ -687,6 +689,10 @@ class ReturnServiceClass {
   }
 
   async requestReturn(orderId, buyerId, items, reason, description, actor = {}, extra = {}) {
+    return withOrderActionLock(this.orderRepository, orderId, () => this.requestReturnLocked(orderId, buyerId, items, reason, description, actor, extra));
+  }
+
+  async requestReturnLocked(orderId, buyerId, items, reason, description, actor = {}, extra = {}) {
     if (!items?.length) throw new AppError("Return items required", 400);
     if (!RETURN_REASONS.has(reason)) throw new AppError("Invalid return reason", 400);
 
@@ -702,6 +708,7 @@ class ReturnServiceClass {
       }
       return orderItem;
     });
+    await assertNoActiveRequests(this.orderRepository, orderId, matchedOrderItems);
     const policySnapshot = await this.resolveReturnPolicy(order, matchedOrderItems);
     const requestedResolution = extra.resolution || policySnapshot.allowedResolutions[0];
     const normalizedResolution = requestedResolution === "exchange" ? "replacement" : requestedResolution === "store_credit" ? "refund" : requestedResolution;
@@ -1021,8 +1028,17 @@ class ReturnServiceClass {
   }
 
   async approveReturn(returnId, refundAmount, actor = {}, payload = {}) {
+    const request = await this.getReturnOrThrow(returnId);
+    return withOrderActionLock(this.orderRepository, request.orderId, () => this.approveReturnLocked(returnId, refundAmount, actor, payload));
+  }
+
+  async approveReturnLocked(returnId, refundAmount, actor = {}, payload = {}) {
     const returnRequest = await this.getReturnOrThrow(returnId);
     await this.assertCanManage(returnRequest, actor);
+    const order = await this.orderRepository.findByIdWithItems(returnRequest.orderId);
+    await assertNoActiveRequests(this.orderRepository, returnRequest.orderId,
+      selectOrderItems(order, returnRequest.items || []),
+      { id: returnRequest._id || returnRequest.id, type: "return" });
     this.validateTransition(returnRequest.status, "approved");
 
     const approvedItems = payload.items || [];
@@ -1079,6 +1095,11 @@ class ReturnServiceClass {
   }
 
   async rejectReturn(returnId, reason, actor = {}) {
+    const request = await this.getReturnOrThrow(returnId);
+    return withOrderActionLock(this.orderRepository, request.orderId, () => this.rejectReturnLocked(returnId, reason, actor));
+  }
+
+  async rejectReturnLocked(returnId, reason, actor = {}) {
     this.assertAdmin(actor, "reject a return");
     const returnRequest = await this.getReturnOrThrow(returnId);
     await this.assertCanManage(returnRequest, actor);
@@ -2589,18 +2610,17 @@ class ReturnServiceClass {
 
   async createReplacement(returnId, payload = {}, actor = {}) {
     const request = await this.getReturnOrThrow(returnId);
-    if (isDoorstepReturn(request) && this.orderRepository.withCheckoutLocks) {
-      // Reuse the existing cross-process advisory lock so concurrent actions
-      // cannot reserve two replacement orders or dispatch two parcels.
-      return this.orderRepository.withCheckoutLocks([`doorstep-replacement:${returnId}`],
-        () => this.applyReplacementAction(returnId, payload, actor));
-    }
-    return this.applyReplacementAction(returnId, payload, actor);
+    return withOrderActionLock(this.orderRepository, request.orderId,
+      () => this.applyReplacementAction(returnId, payload, actor));
   }
 
   async applyReplacementAction(returnId, payload = {}, actor = {}) {
     const returnRequest = await this.getReturnOrThrow(returnId);
     await this.assertCanManage(returnRequest, actor);
+    const order = await this.orderRepository.findByIdWithItems(returnRequest.orderId);
+    await assertNoActiveRequests(this.orderRepository, returnRequest.orderId,
+      selectOrderItems(order, returnRequest.items || []),
+      { id: returnRequest._id || returnRequest.id, type: "return" });
     const action = payload.action || "request";
     if (action === "arrange_exchange") return this.arrangeDoorstepExchange(returnRequest, payload, actor);
     if (action === "exchange_failure") {

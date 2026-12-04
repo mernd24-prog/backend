@@ -144,23 +144,20 @@ class ReferralService {
       .replace(/[^A-Z0-9_-]/g, "");
   }
 
-  async makeUniqueCode(seed = "REF") {
+  async makeUniqueCode() {
     const rule = await this.referralRepository.getActiveCommissionRule();
     const configuredPrefix = this.normalizeCode(
-      rule?.referralCodePrefix || "REF",
+      rule?.referralCodePrefix ?? "SAM",
     )
       .replace(/[_-]/g, "")
       .slice(0, 8);
-    const cleanSeed =
-      configuredPrefix ||
-      this.normalizeCode(seed).replace(/[_-]/g, "").slice(0, 8) ||
-      "REF";
+    const cleanSeed = configuredPrefix;
     const randomLength = Math.min(
-      Math.max(Number(rule?.referralCodeRandomLength || 6), 4),
+      Math.max(Number(rule?.referralCodeRandomLength ?? 4), 4),
       16,
     );
     const characters =
-      rule?.referralCodeCharacterSet === "numeric"
+      (rule?.referralCodeCharacterSet ?? "numeric") === "numeric"
         ? "0123456789"
         : rule?.referralCodeCharacterSet === "alphabetic"
           ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -178,7 +175,7 @@ class ReferralService {
         await this.referralRepository.findReferrerByCode(code);
       if (!existingCode && !existingUser) return code;
     }
-    return `${cleanSeed}${Date.now().toString(36).toUpperCase()}${makeSuffix()}`;
+    throw new AppError("Unable to generate a unique referral code. Retry or increase the random character length.", 409);
   }
 
   async makeUniqueChildRegistrationCode() {
@@ -241,16 +238,16 @@ class ReferralService {
   async validateConfiguredCode(code) {
     const normalized = this.normalizeCode(code);
     const rule = await this.referralRepository.getActiveCommissionRule();
-    const prefix = this.normalizeCode(rule?.referralCodePrefix || "REF")
+    const prefix = this.normalizeCode(rule?.referralCodePrefix ?? "SAM")
       .replace(/[_-]/g, "")
       .slice(0, 8);
     const randomLength = Math.min(
-      Math.max(Number(rule?.referralCodeRandomLength || 6), 4),
+      Math.max(Number(rule?.referralCodeRandomLength ?? 4), 4),
       16,
     );
     const suffix = normalized.slice(prefix.length);
     const suffixPattern =
-      rule?.referralCodeCharacterSet === "numeric"
+      (rule?.referralCodeCharacterSet ?? "numeric") === "numeric"
         ? /^\d+$/
         : rule?.referralCodeCharacterSet === "alphabetic"
           ? /^[A-Z]+$/
@@ -261,7 +258,7 @@ class ReferralService {
       !suffixPattern.test(suffix)
     ) {
       throw new AppError(
-        `Referral code must match ${prefix || ""}${rule?.referralCodeCharacterSet === "numeric" ? "0" : "X".repeat(Math.min(randomLength, 8))} (${randomLength} generated characters)`,
+        `Referral code must match ${prefix || ""}${(rule?.referralCodeCharacterSet ?? "numeric") === "numeric" ? "0".repeat(randomLength) : "X".repeat(randomLength)} (${randomLength} generated characters)`,
         400,
       );
     }
@@ -1164,11 +1161,40 @@ class ReferralService {
     const amountType = payload.amountType === "percentage"
       ? "percentage"
       : "fixed_amount";
+    const amountValue = Number(payload.amountValue);
+    const maximumAmount = Number(payload.maximumAmount ?? 0);
+    if (payload.amountValue === "" || payload.amountValue == null ||
+        !Number.isFinite(amountValue) || amountValue < 0 ||
+        !Number.isFinite(maximumAmount) || maximumAmount < 0) {
+      throw new AppError("Pool values must be finite, non-negative numbers", 400);
+    }
+    if ([amountValue, maximumAmount].some((value) =>
+      Math.abs(value * 100 - Math.round(value * 100)) > 0.000001)) {
+      throw new AppError("Pool values must have at most two decimal places", 400);
+    }
+    if (amountType === "percentage" && amountValue > 100) {
+      throw new AppError("Pool percentage must be between 0 and 100", 400);
+    }
+    const product = await this.referralRepository.getProductForPool(payload.productId);
+    if (!product) throw new AppError("Product not found", 404);
+    const variants = (product.variants || []).filter((variant) => variant.status !== "inactive");
+    const sources = product.variants?.length ? variants : [product];
+    const prices = sources.map((source) => {
+      const value = source.salePrice === "" || source.salePrice == null
+        ? source.price : source.salePrice;
+      return value === "" || value == null ? NaN : Number(value);
+    });
+    if (payload.active !== false && (!prices.length || prices.some((price) => !Number.isFinite(price) || price < 0))) {
+      throw new AppError("Product must have a valid selling price before activating a pool", 400);
+    }
+    if (payload.active !== false && amountType === "fixed_amount" && amountValue > Math.min(...prices)) {
+      throw new AppError(`Product pool cannot exceed the lowest active variant selling price (₹${Math.min(...prices)})`, 400);
+    }
     return this.referralRepository.upsertProductAmount({
       ...payload,
       productId: String(payload.productId),
       amountType,
-      amountValue: Number(payload.amountValue || 0),
+      amountValue,
       maximumAmount:
         amountType === "percentage" ? Number(payload.maximumAmount || 0) : 0,
       active: payload.active !== false,
@@ -2037,9 +2063,9 @@ class ReferralService {
         withdrawalKycRequired: true,
         withdrawalApprovalMode: "manual",
         withdrawalMethods: ["upi", "bank", "manual"],
-        referralCodePrefix: "REF",
-        referralCodeRandomLength: 6,
-        referralCodeCharacterSet: "alphanumeric",
+        referralCodePrefix: "SAM",
+        referralCodeRandomLength: 4,
+        referralCodeCharacterSet: "numeric",
       },
     );
     const nextRule = {

@@ -1,4 +1,6 @@
 "use strict";
+const { lockForItem, activeRequestLocks, attachRequestLocks } = require("../../../shared/domain/order-request-lock");
+const { withOrderActionLock, assertNoActiveRequests } = require("../../../shared/domain/order-action-guard");
 
 const { isDoorstepReturn, assertDoorstepTracking } = require("../../../shared/domain/doorstep-return");
 
@@ -21,7 +23,7 @@ const { settlementLifecycleService } = require("../../seller/services/settlement
 const { ReturnModel } = require("../../returns/models/return.model");
 const { knex } = require("../../../infrastructure/postgres/postgres-client");
 
-const { forwardDeliveryProgress, isForwardShipment, FORWARD_ORDER_STATUSES } = require("../../../shared/domain/order-fulfillment");
+const { forwardDeliveryProgress, isForwardShipment, FORWARD_ORDER_STATUSES, shipmentMatchesItem } = require("../../../shared/domain/order-fulfillment");
 const { CLOSED_RETURN_STATUSES } = require("../../../shared/domain/return-lifecycle");
 
 const { reverseShipment, shipmentBelongsToReturn, assertReverseTrackingTransition, LOGISTICS_STATES } = require("../../../shared/domain/reverse-return-tracking");
@@ -246,6 +248,7 @@ class DeliveryService {
       knex("order_cancellations").where("order_id", order.id),
       ReturnModel.find({ orderId: order.id, status: { $nin: ["rejected", "qc_failure_upheld"] } }).lean(),
     ]);
+    const requestLocks = activeRequestLocks(cancellations, returns);
     const blocked = new Map();
     const addBlocked = (itemId, quantity) => {
       const key = String(itemId || "");
@@ -278,7 +281,7 @@ class DeliveryService {
       .map((item) => {
         const ordered = Math.max(Number(item.quantity || 0), 0);
         const alreadyCancelled = Math.max(Number(item.cancelled_quantity || item.cancelledQuantity || 0), 0);
-        const blockedByRequest = Math.max(Number(blocked.get(String(item.id)) || 0), 0);
+        const blockedByRequest = lockForItem(item, requestLocks) ? ordered : Math.max(Number(blocked.get(String(item.id)) || 0), 0);
         return {
           orderItemId: item.id,
           productId: item.product_id || item.productId,
@@ -297,6 +300,10 @@ class DeliveryService {
   }
 
   async createShipment(payload, actor) {
+    return withOrderActionLock(this.orderRepository, payload.orderId, () => this.createShipmentLocked(payload, actor));
+  }
+
+  async createShipmentLocked(payload, actor) {
     const order = await this.orderRepository.findByIdWithItems(payload.orderId);
     if (!order) {
       throw new AppError("Order not found", 404);
@@ -538,8 +545,25 @@ class DeliveryService {
     const requests = returnIds.length ? await ReturnModel.find({ _id: { $in: returnIds } })
       .select("_id returnNumber reverseShipment replacement replacementShipmentId collectionQc status resolution").lean() : [];
     const requestById = new Map(requests.map(request => [String(request._id), request]));
+    const orderIds = [...new Set(records.filter((record) => isForwardShipment(record)).map((record) => String(record.order_id)))];
+    const [orderItems, cancellations, activeReturns] = orderIds.length ? await Promise.all([
+      knex("order_items").whereIn("order_id", orderIds),
+      knex("order_cancellations").whereIn("order_id", orderIds),
+      ReturnModel.find({ orderId: { $in: orderIds } }).select("_id orderId status resolution items").lean(),
+    ]) : [[], [], []];
+    const ordersById = new Map(orderIds.map((id) => [id, attachRequestLocks({
+      id,
+      items: orderItems.filter((item) => String(item.order_id) === id),
+      relations: {
+        cancellations: cancellations.filter((request) => String(request.order_id) === id),
+        returns: activeReturns.filter((request) => String(request.orderId) === id),
+      },
+    })]));
     const users = await this.loadUserSummaries(ids);
     return records.map((record) => {
+      const requestLock = isForwardShipment(record)
+        ? (ordersById.get(String(record.order_id))?.items || []).find((item) => item.requestLock && shipmentMatchesItem(record, item))?.requestLock || null
+        : null;
       const seller = users.get(String(record.seller_id || record.sellerId || "")) || null;
       const buyer = users.get(String(record.buyer_id || record.buyerId || "")) || null;
       const withActor = (event = {}) => ({
@@ -556,12 +580,19 @@ class DeliveryService {
         sellerName: seller?.businessName || seller?.displayName || null,
         buyer,
         buyerName: buyer?.displayName || null,
+        requestLock,
         trackingEvents: (record.trackingEvents || []).map(withActor),
       };
     });
   }
 
   async addTrackingEvent(shipmentId, payload, actor) {
+    const shipment = await this.deliveryRepository.findShipmentById(shipmentId);
+    if (!shipment) throw new AppError("Shipment not found", 404);
+    return withOrderActionLock(this.orderRepository, shipment.order_id, () => this.addTrackingEventLocked(shipmentId, payload, actor));
+  }
+
+  async addTrackingEventLocked(shipmentId, payload, actor) {
     const shipment = await this.deliveryRepository.findShipmentById(shipmentId);
     if (!shipment) {
       throw new AppError("Shipment not found", 404);
@@ -600,7 +631,6 @@ class DeliveryService {
           DELIVERY_STATUS.IN_TRANSIT,
           DELIVERY_STATUS.OUT_FOR_DELIVERY,
           DELIVERY_STATUS.DELIVERED,
-          DELIVERY_STATUS.FAILED,
           DELIVERY_STATUS.RTO,
           DELIVERY_STATUS.LOST,
           DELIVERY_STATUS.DAMAGED,
@@ -613,6 +643,11 @@ class DeliveryService {
       !shipmentAlreadyStarted
     ) {
       throw new AppError("Payment must be completed before shipment processing can begin", 409);
+    }
+    if (this.isForwardShipment(shipment) && !shipmentAlreadyStarted && payload.status !== shipment.status) {
+      const detailedOrder = await this.orderRepository.findByIdWithItems(shipment.order_id);
+      const affectedItems = (detailedOrder.items || []).filter((item) => shipmentMatchesItem(shipment, item));
+      await assertNoActiveRequests(this.orderRepository, shipment.order_id, affectedItems);
     }
     if (payload.status === DELIVERY_STATUS.CANCELLED) {
       throw new AppError(
@@ -644,7 +679,7 @@ class DeliveryService {
     ) {
       payload.shippedAt = automaticEventTime;
     }
-    if (handoverStatus) {
+    if (handoverStatus && !shipmentAlreadyStarted) {
       const orderWithItems = await this.orderRepository.findByIdWithItems(shipment.order_id);
       const organizationId = shipment.organization_id || shipment.metadata?.organizationId || null;
       fulfillmentItems = await this.getForwardFulfillmentItems(orderWithItems, shipment.seller_id, organizationId);
@@ -687,7 +722,7 @@ class DeliveryService {
     } else if (!etaOnlyUpdate && !confirmedExchangeDelivery) {
       this.assertTrackingTransition(shipment.status, payload.status, payload);
     }
-    if (handoverStatus) await this.deliveryRepository.updateShipmentFulfillmentSnapshot(shipmentId, fulfillmentItems);
+    if (fulfillmentItems) await this.deliveryRepository.updateShipmentFulfillmentSnapshot(shipmentId, fulfillmentItems);
     const result = await this.deliveryRepository.addTrackingEvent(shipmentId, {
       ...payload,
       actorId: actor.userId,
