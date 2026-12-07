@@ -179,15 +179,28 @@ const orderItemsOf = (payload = {}) =>
     })
     .filter(Boolean);
 
-const orderSummaryRowsOf = (payload = {}) => compactRows([
+const isCodOrder = (payload = {}) => ["cod", "cash_on_delivery"].includes(String(firstValue(payload.paymentProvider, payload.payment_provider) || "").toLowerCase());
+const codPaymentOutstanding = (payload = {}) => isCodOrder(payload) &&
+  !["captured", "paid", "completed", "refunded"].includes(String(firstValue(payload.paymentStatus, payload.payment_status) || "").toLowerCase());
+const orderSummaryRowsOf = (payload = {}, recipientType = "customer") => compactRows([
   row("Subtotal", moneyOf(payload, "subtotalAmount", "subtotal_amount", "subtotal")),
   row("Discount", moneyOf(payload, "discountAmount", "discount_amount")),
   row("Shipping", moneyOf(payload, "shippingFeeAmount", "shipping_fee_amount", "deliveryChargeAmount")),
-  row("Platform fee", moneyOf(payload, "platformFeeAmount", "platform_fee_amount")),
-  row("COD charge", moneyOf(payload, "codChargeAmount", "cod_charge_amount")),
+  ...(["customer", "buyer"].includes(recipientType) ? [
+    row("Platform fee", moneyOf(payload, "customerPlatformFeeAmount", "customer_platform_fee_amount", "customerPlatformFee")),
+    Number(firstValue(payload.customerPlatformFeeTaxAmount, payload.customerPlatformFeeGST, 0)) > 0
+      ? row("Platform fee tax", moneyOf(payload, "customerPlatformFeeTaxAmount", "customerPlatformFeeGST")) : null,
+  ] : []),
+  ...(recipientType === "seller" ? [
+    row("Seller commission", moneyOf(payload, "sellerCommissionAmount", "sellerPlatformFeeAmount")),
+    row("Commission GST", moneyOf(payload, "sellerPlatformFeeTaxAmount")),
+    row("Net receivable", moneyOf(payload, "sellerPayoutAmount", "sellerReceivable")),
+  ] : []),
+  isCodOrder(payload) ? row("COD charge", moneyOf(payload, "codChargeAmount", "cod_charge_amount")) : null,
   row("Total", moneyOf(payload, "payableAmount", "payable_amount", "totalAmount", "total_amount", "amount")),
   row("Payment method", humanize(firstValue(payload.paymentProvider, payload.payment_provider))),
-  row("Payment status", humanize(firstValue(payload.paymentStatus, payload.payment_status))),
+  row("Payment status", codPaymentOutstanding(payload) ? "Due on delivery" : humanize(firstValue(payload.paymentStatus, payload.payment_status))),
+  codPaymentOutstanding(payload) ? row("Amount due on delivery", moneyOf(payload, "payableAmount", "payable_amount", "totalAmount", "total_amount")) : null,
 ]);
 
 const refundRowsOf = (payload = {}) => compactRows([
@@ -201,10 +214,10 @@ const orderRowsOf = (payload = {}) => compactRows([
   row("Order", orderReferenceOf(payload)),
   row("Order date", orderDateOf(payload)),
   row("Order status", humanize(firstValue(payload.status, payload.orderStatus))),
-  row("Payment status", humanize(firstValue(payload.paymentStatus, payload.payment_status))),
+  row("Payment status", codPaymentOutstanding(payload) ? "Due on delivery" : humanize(firstValue(payload.paymentStatus, payload.payment_status))),
   row("Tracking number", firstValue(payload.trackingNumber, payload.tracking_number)),
   row("Carrier", firstValue(payload.carrierName, payload.carrier_name)),
-  row("Reason", firstValue(payload.reason, payload.cancellationReason, payload.failureReason)),
+  row("Reason", payload.reason === "cod_authorized" ? "" : firstValue(payload.reason, payload.cancellationReason, payload.failureReason)),
 ]);
 
 const isOrderCompleteStatus = (payload = {}) =>
@@ -214,6 +227,15 @@ const resolveOrderEmailCopy = ({ eventName, subject, message, payload = {}, reci
   const orderRef = orderReferenceOf(payload) || "your order";
   const productCount = orderItemsOf(payload).length;
   const productText = productCount ? ` (${productCount} item${productCount === 1 ? "" : "s"})` : "";
+  if (isCodOrder(payload) && eventName === DOMAIN_EVENTS.ORDER_STATUS_UPDATED_V1 &&
+    String(payload.status || payload.orderStatus) === ORDER_STATUS.CONFIRMED) {
+    return {
+      title: recipientType === "seller" ? "New COD order received" : "COD order confirmed",
+      intro: recipientType === "seller"
+        ? `Cash-on-delivery order ${orderRef} is confirmed. Payment is due on delivery.`
+        : `Your cash-on-delivery order ${orderRef} is confirmed. Pay the amount shown as due when delivery is completed.`,
+    };
+  }
 
   if (eventName === DOMAIN_EVENTS.ORDER_PAID_V1) {
     if (recipientType === "seller") {
@@ -248,15 +270,15 @@ const resolveOrderEmailCopy = ({ eventName, subject, message, payload = {}, reci
       };
     }
     return {
-      title: "Order Received",
+      title: payload.status === ORDER_STATUS.CONFIRMED ? "Order Confirmed" : "Order Received",
       intro: `Your order ${orderRef}${productText} has been received. We are reviewing the details and will share further updates by email.`,
     };
   }
 
   if (eventName === DOMAIN_EVENTS.ORDER_CANCELLED_V1) {
     return {
-      title: recipientType === "admin" ? "Order cancelled" : "Your order has been cancelled",
-      intro: `Order ${orderRef} has been cancelled.`,
+      title: payload.scope === "partial" ? "Order items cancelled" : "Order cancelled",
+      intro: `The affected items in order ${orderRef} were cancelled. Check the refund section for any amount due and its current status.`,
     };
   }
 
@@ -394,7 +416,7 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
   const recipientName = recipientNameOf(payload, recipientType);
   const greeting = recipientName ? `Hi ${recipientName},` : "";
   const items = orderItemsOf(payload);
-  const summaryRows = orderSummaryRowsOf(payload);
+  const summaryRows = orderSummaryRowsOf(payload, recipientType);
   const refundEvents = [DOMAIN_EVENTS.REFUND_PROCESSED_V1, DOMAIN_EVENTS.REFUND_FAILED_V1,
     DOMAIN_EVENTS.RETURN_REFUNDED_V1, DOMAIN_EVENTS.PAYMENT_REFUNDED_V1];
   const refundRows = refundEvents.includes(resolvedEventName) ? refundRowsOf(payload) : [];
@@ -442,6 +464,9 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
           .sg-hero-icon { width: 148px !important; }
           .sg-hero-art { width: 148px !important; max-width:148px !important; }
           .sg-trust-list { width: 100% !important; }
+          .sg-trust-column { display:block !important; width:100% !important; max-width:100% !important; border-bottom:1px solid #e6e9f2 !important; }
+          .sg-card { table-layout:fixed !important; }
+          .sg-body, .sg-footer { overflow-wrap:anywhere !important; }
         }
       </style>
     </head>
@@ -488,7 +513,7 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
                       ? `<p style="margin:28px 0 0;"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;background:#d9a327;color:#0a1450;text-decoration:none;border-radius:999px;padding:13px 26px;font-weight:800;font-size:12px;">${escapeHtml(ctaText)}</a></p>`
                       : ""
                   }
-                  <div class="sg-trust">${renderTrustStrip()}</div>
+                  <div class="sg-trust">${renderTrustStrip({ responsive: true })}</div>
                 </td>
               </tr>
               <tr>

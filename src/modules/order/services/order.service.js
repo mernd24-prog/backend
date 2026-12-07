@@ -151,6 +151,19 @@ class OrderService {
     };
   }
 
+  orderNotificationPricing(order = {}) {
+    const metadata = this.normalizeJson(order.metadata, {});
+    const pricing = metadata.pricingSummary || {};
+    return {
+      subtotalAmount: order.subtotal_amount ?? order.subtotalAmount,
+      discountAmount: order.discount_amount ?? order.discountAmount,
+      customerPlatformFeeAmount: pricing.customerPlatformFeeAmount,
+      customerPlatformFeeTaxAmount: pricing.customerPlatformFeeTaxAmount,
+      shippingFeeAmount: order.shipping_fee_amount ?? pricing.shippingFeeAmount,
+      codChargeAmount: order.cod_charge_amount ?? pricing.codChargeAmount,
+    };
+  }
+
   async getOrderNotificationSellerPayload(orderId) {
     const items = await this.orderRepository.findItemsByOrderId(orderId).catch(() => []);
     return {
@@ -175,6 +188,7 @@ class OrderService {
           buyerId: order.buyer_id || order.buyerId,
           ...buyerNotificationPayload,
           ...notificationSellerPayload,
+          ...this.orderNotificationPricing({ ...order, ...updatedOrder }),
           status: ORDER_STATUS.CONFIRMED,
           paymentStatus: updatedOrder.payment_status ||
             order.payment_status ||
@@ -442,6 +456,10 @@ class OrderService {
         paymentStatus: payableAmount > 0 ? PAYMENT_STATUS.INITIATED : PAYMENT_STATUS.CAPTURED,
         paymentProvider: pricedOrder.pricing.paymentProvider,
         platformFeeAmount: pricedOrder.pricing.platformFeeAmount,
+        customerPlatformFeeAmount: pricedOrder.pricing.customerPlatformFeeAmount,
+        customerPlatformFeeTaxAmount: pricedOrder.pricing.customerPlatformFeeTaxAmount,
+        subtotalAmount: pricedOrder.pricing.subtotalAmount,
+        discountAmount: pricedOrder.pricing.discountAmount,
         codChargeAmount: pricedOrder.pricing.codChargeAmount,
         shippingFeeAmount: pricedOrder.pricing.shippingFeeAmount,
         currency: payload.currency || "INR",
@@ -1645,6 +1663,14 @@ const sellerPayoutAmount = Number(
     });
   }
 
+  async notifyOrderReviewHold(orderId, previous, updated) {
+    if (previous.status === ORDER_STATUS.ON_HOLD || updated.status !== ORDER_STATUS.ON_HOLD || !previous.buyer_id) return;
+    await require("../../notification/services/publish-use-case").publishUseCase("N038", String(previous.buyer_id), {
+      orderId: String(orderId), orderNumber: updated.order_number || previous.order_number,
+      status: ORDER_STATUS.ON_HOLD, recipientType: "buyer", targetType: "order",
+    }, `${orderId}:${updated.updated_at || updated.updatedAt || new Date().toISOString()}`);
+  }
+
   async updateOrderStatus(orderId, nextStatus, actor) {
     return withOrderActionLock(this.orderRepository, orderId, () => this.updateOrderStatusLocked(orderId, nextStatus, actor));
   }
@@ -1818,6 +1844,7 @@ const sellerPayoutAmount = Number(
           ...buyerNotificationPayload,
           ...notificationSellerPayload,
           previousStatus: order.status,
+          ...this.orderNotificationPricing({ ...order, ...updatedOrder }),
           status: nextStatus,
           paymentStatus: updatedOrder.payment_status || order.payment_status,
           paymentProvider: updatedOrder.payment_provider || order.payment_provider,
@@ -1836,6 +1863,8 @@ const sellerPayoutAmount = Number(
         },
       ),
     );
+
+    await this.notifyOrderReviewHold(orderId, order, updatedOrder);
 
     if (nextStatus === ORDER_STATUS.CANCELLED) {
       await eventPublisher.publish(

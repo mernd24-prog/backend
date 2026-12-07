@@ -260,6 +260,9 @@ class AuthService {
       payload: {
         email: to,
         firstName: user?.profile?.firstName,
+        accountType: this.isSellerRole(user?.role)
+          ? "Seller"
+          : user?.role === ROLES.BUYER ? "Customer" : "Account owner",
         action: payload.action || "password_changed",
       },
     });
@@ -279,11 +282,19 @@ class AuthService {
   }
 
   async sendOtpEmail({ email, existingUser = null, firstName = "", otp, purpose, diagnosticId }) {
-    const emailName = String(email || "").split("@")[0];
+    const isPasswordReset = ["forgot_password", "influencer_forgot_password"].includes(purpose);
+    const passwordResetHeading = isPasswordReset && this.isSellerRole(existingUser?.role)
+      ? "Reset Password OTP - Seller"
+      : "Reset your password";
     const html = otpEmailTemplate({
-      firstName: firstName || existingUser?.profile?.firstName || emailName || "there",
+      firstName: firstName || existingUser?.profile?.firstName || "there",
       otp,
       purpose: this.getOtpPurposeLabel(purpose),
+      isEmailVerification: purpose === "registration" || purpose === "profile_email",
+      isSignIn: purpose === "login",
+      isPasswordReset,
+      passwordResetHeading,
+      validityMinutes: 10,
     });
     const maskedEmail = String(email || "").replace(/^(.).*(@.*)$/, "$1***$2");
     logger.warn({
@@ -295,8 +306,14 @@ class AuthService {
     try {
       delivery = await sendMail({
         to: email,
-        subject: `OTP For ${this.getOtpPurposeLabel(purpose)}`,
-        text: `Your Sam Global verification code is ${otp}. Use it before it expires. Please do not share it with anyone.`,
+        subject: isPasswordReset ? passwordResetHeading : purpose === "login" ? "Your sign-in code" : purpose === "registration" || purpose === "profile_email"
+          ? "Verify your email"
+          : `OTP For ${this.getOtpPurposeLabel(purpose)}`,
+        text: isPasswordReset
+          ? `Your Sam Global verification code is ${otp}. Use the verification code to continue your password reset. If you did not request this, contact support. It expires in 10 minutes. Do not share it with anyone.`
+          : purpose === "login"
+          ? `Your Sam Global verification code is ${otp}. Use the verification code to sign in. If you did not request it, do not share or use it. It expires in 10 minutes.`
+          : `Your Sam Global verification code is ${otp}. ${purpose === "registration" || purpose === "profile_email" ? "Use the verification code to complete email verification. " : ""}It expires in 10 minutes. Do not share it with anyone.`,
         html,
         type: "auth_otp",
       });
@@ -654,15 +671,14 @@ class AuthService {
           mobile: payload.phone,
           role: payload.role,
           purpose: "registration",
+          profile: payload.profile,
         },
         requestContext,
       );
 
       return {
         ...result,
-        message: payload.role === ROLES.BUYER ? result.message : result?.deliveryMode === "third_party_whatsapp"
-          ? `${this.getSignupRoleLabel(payload.role)} registration OTP sent successfully on WhatsApp.`
-          : this.getRegistrationOtpMessage(payload.role),
+        message: result.message,
       };
     } catch (error) {
       await redis.del(regKey).catch(() => { });
@@ -1604,18 +1620,20 @@ class AuthService {
               BUYER_OTP_PURPOSE,
             ),
           validityMinutes: Math.ceil(BUYER_OTP_TTL_SECONDS / 60),
+          isEmailVerification: !existingUser,
+          isSignIn: Boolean(existingUser),
         });
 
         delivery = await sendMail({
           to: identity.email,
 
           subject:
-            `OTP for ${this.getOtpPurposeLabel(
-              BUYER_OTP_PURPOSE,
-            )}`,
+            !existingUser ? "Verify your email" : "Your sign-in code",
 
           text:
-            `Your Sam Global verification code is ${otp}. It expires in ${Math.ceil(BUYER_OTP_TTL_SECONDS / 60)} minutes. Please do not share it with anyone.`,
+            existingUser
+              ? `Your Sam Global verification code is ${otp}. Use the verification code to sign in. If you did not request it, do not share or use it. It expires in ${Math.ceil(BUYER_OTP_TTL_SECONDS / 60)} minutes.`
+              : `Your Sam Global verification code is ${otp}. It expires in ${Math.ceil(BUYER_OTP_TTL_SECONDS / 60)} minutes. Please do not share it with anyone.`,
 
           html,
           type: "auth_otp",
@@ -2134,10 +2152,10 @@ class AuthService {
     const primaryOtpChannel = String(
       process.env.AUTH_PRIMARY_OTP_CHANNEL || "email",
     ).toLowerCase();
-    const selectedOtpChannel = getOtpChannelOverride() || (
-      purpose === "change_password" && !email && mobileNumber
-        ? "sms"
-        : purpose === "registration" && role === ROLES.SELLER
+    const selectedOtpChannel = purpose === "change_password"
+      ? "email"
+      : getOtpChannelOverride() || (
+        purpose === "registration" && role === ROLES.SELLER
         ? String(
           process.env.AUTH_SELLER_REGISTRATION_OTP_CHANNEL || "sms",
         ).toLowerCase()
@@ -2274,18 +2292,10 @@ class AuthService {
               mobile: `******${mobileNumber.slice(-4)}`,
               templateKey: smsTemplateKey,
             },
-            role === ROLES.SELLER && purpose === "registration"
-              ? "Seller registration SMS OTP failed; fallback is disabled"
-              : "SMS OTP failed; falling back to email",
+            "SMS OTP failed; falling back to email",
           );
           if (!email) {
             throw new AppError("Unable to send OTP by SMS. Please try again later.", 503);
-          }
-          if (role === ROLES.SELLER && purpose === "registration") {
-            throw new AppError(
-              "Unable to send seller registration OTP by SMS. Please try again later.",
-              503,
-            );
           }
           delivery = await this.sendOtpEmail({
             diagnosticId,
@@ -2352,12 +2362,12 @@ class AuthService {
       message: ["static", "static_email"].includes(deliveryMode)
         ? "Testing mode: use the configured test OTP to verify your account."
         : deliveryMode === "fallback_email"
-          ? "Mobile OTP delivery failed. OTP has been sent to your email instead."
+          ? "OTP sent to your email address."
           : deliveryMode === "third_party_whatsapp"
             ? "OTP sent successfully on WhatsApp"
             : deliveryMode === "third_party_sms" || deliveryMode === "static_sms"
-              ? "OTP sent successfully on mobile"
-              : "OTP sent successfully on email",
+              ? "OTP sent to your mobile number."
+              : "OTP sent to your email address.",
       deliveryMode,
       ...(deliveryMode === "third_party_whatsapp" ? { whatsappSent: true } : {}),
       ...(isStaticOtp && env.auth.exposeStaticOtp ? { otp } : {}),

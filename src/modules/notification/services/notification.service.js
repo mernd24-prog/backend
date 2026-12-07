@@ -100,6 +100,41 @@ class NotificationService {
     definitions.forEach(([eventName, subject, templateBuilder]) => {
       eventBus.subscribe(eventName, async (event) => {
         if (!shouldNotify(eventName, event.payload)) return;
+        if (eventName === DOMAIN_EVENTS.NOTIFICATION_USE_CASE_V1 && event.payload.notificationCaseId === "N047") {
+          if (!event.payload.userId) return;
+          const recipientType = event.payload.recipientType === "seller" ? "seller" : "buyer";
+          const payload = this.withViewMetadata({ ...event.payload, recipientType, eventName, eventId: event.id }, recipientType);
+          const content = resolveNotificationContent(eventName, payload, recipientType);
+          await this.createNotification({ userId: String(event.payload.userId), channel: "in_app",
+            subject: content.subject, template: content.message, payload, status: "queued",
+            idempotencyKey: `${eventName}:${event.id}:${event.payload.userId}:${recipientType}:in_app` });
+          return;
+        }
+        if (eventName === DOMAIN_EVENTS.NOTIFICATION_USE_CASE_V1 && event.payload.notificationCaseId === "N038") {
+          // Rebuild from an allowlist: risk reasons and notes never enter customer messages.
+          const safePayload = {
+            notificationCaseId: "N038", orderId: event.payload.orderId,
+            orderNumber: event.payload.orderNumber, status: "on_hold",
+            eventName, eventId: event.id,
+          };
+          const customerId = event.payload.userId || event.payload.buyerId;
+          const recipients = [
+            ...(customerId ? [{ id: String(customerId), type: "buyer" }] : []),
+            ...(await this.findAdminRecipients()).map(admin => ({ id: String(admin._id || admin.id), type: "admin" })),
+          ];
+          await Promise.all(recipients.map(async recipient => {
+            const payload = this.withViewMetadata({ ...safePayload, recipientType: recipient.type }, recipient.type);
+            const content = resolveNotificationContent(eventName, payload, recipient.type);
+            await this.createNotification({ userId: recipient.id, channel: "in_app",
+              subject: content.subject, template: content.message, payload, status: "queued",
+              idempotencyKey: `${eventName}:${event.id}:${recipient.id}:${recipient.type}:in_app` });
+            if (this.shouldQueueEmail(eventName, recipient.type, payload)) {
+              await this.queueEmailForUser(recipient.id, { subject: content.subject, message: content.message,
+                eventName, eventId: event.id, recipientType: recipient.type, payload });
+            }
+          }));
+          return;
+        }
         const notificationSubject = eventName === DOMAIN_EVENTS.ORDER_STATUS_UPDATED_V1 &&
           String(event.payload.status || event.payload.orderStatus || "").toLowerCase() === ORDER_STATUS.CONFIRMED
           ? "Order Confirmed" : subject;
@@ -483,7 +518,7 @@ class NotificationService {
           targetType: "growth_reward",
           status: event.payload?.status || "pending",
           viewUrl: "/app/referral-commerce",
-          templateKey: "growth_order_reward_pending",
+          templateKey: "usecase_referral_reward_pending",
         };
 
         if (growthPartnerUserId) {
@@ -524,7 +559,7 @@ class NotificationService {
           rewardAmount: referrerAmount,
           status: "credited",
           viewUrl: "/app/referral-commerce",
-          templateKey: "growth_reward_credited",
+          templateKey: "usecase_reward_credited",
         };
         await this.createNotification({
           userId: String(referrerUserId),
@@ -540,7 +575,7 @@ class NotificationService {
           message,
           eventName: event.eventName,
           eventId: event.id,
-          recipientType: "buyer",
+          recipientType: "growth_partner",
           payload,
         });
       }
@@ -557,7 +592,7 @@ class NotificationService {
           rewardAmount: refereeAmount,
           status: "credited",
           viewUrl: "/wallet",
-          templateKey: "growth_reward_credited",
+          templateKey: "usecase_reward_credited",
         };
         await this.createNotification({
           userId: String(refereeUserId),
@@ -636,6 +671,26 @@ class NotificationService {
 
   registerProductSubscribers() {
     eventBus.subscribe(DOMAIN_EVENTS.PRODUCT_SUBMITTED_V1, async (event) => {
+      const sellerId = event.payload?.sellerId;
+      if (sellerId) {
+        await this.createNotification({
+          userId: String(sellerId),
+          channel: "in_app",
+          subject: "Product submitted for review",
+          template: "Your product has been submitted for review. Check its details and approval status in the product screen.",
+          payload: {
+            ...event.payload,
+            eventName: event.eventName,
+            eventId: event.id,
+            recipientType: "seller",
+            targetType: "product",
+            templateKey: "usecase_product_submitted_for_approval",
+            viewUrl: event.payload.viewUrl || "/app/products",
+          },
+          status: "queued",
+          idempotencyKey: `${event.eventName}:${event.id}:${sellerId}:seller:in_app`,
+        });
+      }
       const admins = await this.findAdminRecipients();
       const action = event.payload.action === "updated" ? "updated" : "added";
       const subject = action === "updated" ? "Seller Product Updated — Review Required" : "New Seller Product — Approval Required";
@@ -880,6 +935,7 @@ class NotificationService {
 
   shouldQueueEmail(eventName, recipientType = "buyer", payload = {}) {
     if (!shouldNotify(eventName, payload)) return false;
+    if (payload.notificationCaseId === "N022" && recipientType === "seller") return true;
 
     const isBuyerRecipient = ["buyer", "customer"].includes(
       String(recipientType || ""),

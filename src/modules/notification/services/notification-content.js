@@ -42,7 +42,7 @@ function resolveNotificationContent(eventName, payload = {}, recipientType = "bu
     if (payload.refundStatus === "manual_review") id = "N099";
     else if (status === "partially_refunded") id = "N097";
   }
-  if (eventName === "inventory.low_stock.v1") id = Number(payload.availableStock ?? payload.stock ?? 1) <= 0 ? "N058" : "N057";
+  if (eventName === "inventory.low_stock.v1") id = Number(payload.available ?? payload.availableStock ?? payload.stock ?? 1) <= 0 ? "N058" : "N057";
   const entry = cases.get(id);
   if (!entry) return null;
   let title = entry.title;
@@ -57,6 +57,15 @@ function resolveNotificationContent(eventName, payload = {}, recipientType = "bu
   }
   // Operator copy must not imply that an order/refund belongs to the operator.
   if (["seller", "admin"].includes(recipientType)) message = message.replace(/\bYour\b/g, "The").replace(/\byour\b/g, "the");
+  if (id === "N019" && recipientType === "seller") {
+    message = "Your product has been submitted for review. Check its details and approval status in the product screen.";
+  }
+  if (id === "N022" && recipientType === "seller") {
+    message = `Your product${payload.productName ? ` ${payload.productName}` : ""} is no longer available for sale.${payload.reason ? ` Reason: ${payload.reason}.` : ""} Review the required action in the seller panel.`;
+  }
+  if (id === "N047" && recipientType === "seller") {
+    message = "A cancellation request was received for your order items. Review the request in the seller panel. The order is not confirmed cancelled until the request is approved and processed.";
+  }
   return { useCaseId: id, templateKey: entry.key, subject: title, title, message, ctaText: entry.ctaText };
 }
 
@@ -106,6 +115,14 @@ function sellerNotificationPayload(payload = {}, sellerId) {
   const scoped = { ...payload, sellerId };
   if (Array.isArray(payload.items)) scoped.items = payload.items.filter(item => String(item.sellerId || item.seller_id || "") === String(sellerId));
   const exactSeller = String(payload.sellerId || payload.seller_id || "") === String(sellerId);
+  if (!exactSeller) {
+    for (const key of ["sellerCommissionAmount", "sellerPlatformFeeAmount", "sellerPlatformFeeTaxAmount", "sellerPayoutAmount", "sellerReceivable"]) delete scoped[key];
+  }
+  if (!exactSeller && payload.cancellationId) {
+    // Cancellation-level refunds can include other sellers and order-wide fees.
+    delete scoped.refundAmount;
+    delete scoped.refund_amount;
+  }
   for (const key of ["sellerEmail", "seller_email", "totalAmount", "total_amount", "grandTotal", "subtotal", "walletAmount", "discountAmount"]) {
     if (!exactSeller) delete scoped[key];
   }

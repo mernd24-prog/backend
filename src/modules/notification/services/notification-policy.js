@@ -27,8 +27,12 @@ function notificationIdentity(eventName, payload = {}, now = Date.now()) {
   if (eventName === E.SHIPMENT_DELIVERED_V1 && orderId) return `shipment:${payload.shipmentId || orderId}:delivered`;
   if ([E.ORDER_STATUS_UPDATED_V1, E.SHIPMENT_TRACKING_UPDATED_V1].includes(eventName) && statusOf(payload) === 'out_for_delivery' && orderId) return `shipment:${payload.shipmentId || orderId}:out_for_delivery`;
   if (eventName === E.INVENTORY_LOW_STOCK_V1) {
-    const product = payload.variantId || payload.sku || payload.productId;
-    if (product) return `low-stock:${product}:${Math.floor(now / (24 * 60 * 60 * 1000))}`;
+    const product = payload.productId || payload.product_id || "";
+    const variant = payload.variantId || payload.variantSku || payload.sku || "";
+    const scope = JSON.stringify([payload.sellerId || "", product, variant]);
+    const severity = Number(payload.available ?? payload.availableStock ?? payload.stock ?? 1) <= 0
+      ? "out-of-stock" : "low-stock";
+    if (product || variant) return `${severity}:${scope}:${Math.floor(now / (24 * 60 * 60 * 1000))}`;
   }
   if (eventName === E.SELLER_PAYOUT_STATUS_UPDATED_V1 && payload.payoutId) return `payout:${payload.payoutId}:${statusOf(payload)}`;
   if ([E.RETURN_STATUS_UPDATED_V1, E.RETURN_RECEIVED_V1, E.RETURN_REFUNDED_V1].includes(eventName) && payload.returnId) {

@@ -6,6 +6,7 @@ const { SupportController } = require("../controllers/support.controller");
 const { SupportAiController } = require("../controllers/support-ai.controller");
 const {
   createSupportQuerySchema,
+  createPublicSupportQuerySchema,
   listMySupportQueriesSchema,
   replySupportQuerySchema,
   supportQueryParamSchema,
@@ -35,6 +36,12 @@ supportRoutes.post(
   authenticateForStatus,
   checkInput(createSupportQuerySchema),
   catchErrors(supportController.createQuery),
+);
+
+supportRoutes.post(
+  "/public-queries",
+  checkInput(createPublicSupportQuerySchema),
+  catchErrors(supportController.createPublicQuery),
 );
 
 supportRoutes.get(

@@ -51,6 +51,20 @@ const createSupportQuerySchema = Joi.object({
   params: Joi.object({}).required(),
 });
 
+const createPublicSupportQuerySchema = Joi.object({
+  body: Joi.object({
+    name: Joi.string().trim().min(2).max(80).required(),
+    email: Joi.string().email().max(254).required(),
+    phone: Joi.string().trim().pattern(/^[0-9]{10}$/).required(),
+    subject: Joi.string().trim().min(5).max(220).required(),
+    message: Joi.string().trim().min(10).max(5000).required(),
+    inquiryType: Joi.string().trim().valid("General Inquiry").required(),
+    metadata: Joi.object().default({}),
+  }).required(),
+  query: Joi.object({}).required(),
+  params: Joi.object({}).required(),
+});
+
 const replySupportQuerySchema = Joi.object({
   body: Joi.object({
     message: Joi.string().trim().min(1).max(5000).required(),
@@ -82,7 +96,7 @@ const supportQueryParamSchema = Joi.object({
 const adminListSupportQueriesSchema = Joi.object({
   body: Joi.object({}).required(),
   query: Joi.object({
-    user_type: Joi.string().valid("customer", "seller").required(),
+    user_type: Joi.string().valid("customer", "seller", "public").required(),
     status: Joi.string().valid(...SUPPORT_QUERY_STATUSES),
     category: Joi.string().trim().uppercase().valid(...allCategories),
     search: Joi.string().trim().max(128),
@@ -142,6 +156,7 @@ module.exports = {
   SELLER_QUERY_CATEGORIES,
   SUPPORT_QUERY_STATUSES,
   createSupportQuerySchema,
+  createPublicSupportQuerySchema,
   replySupportQuerySchema,
   listMySupportQueriesSchema,
   supportQueryParamSchema,

@@ -256,7 +256,7 @@ class ProductController {
     if (action === "permanent_delete") {
       result = await this.productService.permanentlyDeleteProducts(productIds, actor);
     } else if (status) {
-      result = await this.productService.bulkUpdateStatus(productIds, status, actor);
+      result = await this.productService.bulkUpdateStatus(productIds, status, actor, req.body.reason);
     } else if (visibility) {
       result = await this.productService.bulkUpdateVisibility(productIds, visibility, actor);
     }

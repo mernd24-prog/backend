@@ -144,7 +144,7 @@ class StockNotificationService {
   buildBackInStockEmail(notification = {}, message = "") {
     const productName = notification.productTitle || "Your requested product";
     const productUrl = publicProductUrl(notification);
-    const subject = `${productName} is back in stock`;
+    const subject = "Back in stock: Your Requested Product Is Available Again";
     const brandName = process.env.APP_BRAND_NAME || "Sam Global Ecommerce";
     const currentYear = new Date().getFullYear();
     const variantLine = notification.variantTitle

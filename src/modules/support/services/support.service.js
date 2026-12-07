@@ -311,6 +311,30 @@ class SupportService {
     return query;
   }
 
+  async createPublicQuery(payload = {}) {
+    if (payload.inquiryType !== "General Inquiry") {
+      throw new AppError("Please sign in to submit order, return, payment, or seller-specific queries.", 403);
+    }
+    const query = await this.supportRepository.create({
+      queryId: `PQ-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${randomBytes(3).toString("hex").toUpperCase()}`,
+      userId: null,
+      requesterId: null,
+      userType: "public",
+      userName: this.normalizeOptionalText(payload.name) || "Guest visitor",
+      userEmail: this.normalizeOptionalText(payload.email),
+      userPhone: this.normalizeOptionalText(payload.phone),
+      category: "OTHER",
+      subject: payload.subject,
+      message: payload.message,
+      metadata: { ...(payload.metadata || {}), source: "public_contact_form", inquiryType: payload.inquiryType || null },
+    });
+    setTimeout(() => {
+      this.notifyAdminsForNewQuery(query).catch(() => {});
+      this.notifyAdminsInAppForNewQuery(query).catch(() => {});
+    }, ADMIN_EMAIL_DELAY_MS).unref?.();
+    return query;
+  }
+
   async listMine(query = {}, auth = {}) {
     const userType = this.getSubmitterType(auth);
     const userId = this.getSupportOwnerId(auth, userType);

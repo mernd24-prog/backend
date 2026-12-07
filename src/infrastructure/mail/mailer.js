@@ -38,7 +38,7 @@ function canSendByType(type) {
   return env.mail.sendEmails;
 }
 
-async function sendMail({ to, subject, html, text, from = env.defaultFromEmail, type = "general" }) {
+async function sendMail({ to, subject, html, text, from = env.defaultFromEmail, type = "general", attachments = [] }) {
   const recipient = String(to || "").trim();
   if (!emailPattern.test(recipient)) {
     throw new AppError("A valid recipient email address is required.", 400);
@@ -104,6 +104,7 @@ async function sendMail({ to, subject, html, text, from = env.defaultFromEmail, 
       subject,
       text,
       html,
+      attachments,
       headers: {
         "Auto-Submitted": "auto-generated",
         "X-Auto-Response-Suppress": "All",

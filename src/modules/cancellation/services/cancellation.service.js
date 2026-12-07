@@ -503,9 +503,28 @@ class CancellationService {
           : {}),
       },
     });
+    await this.notifyCancellationRequested(cancellation, order, items);
     return rtoSettlement || this.isSeller(actor) || this.isAdmin(actor)
       ? this.processCancellation(cancellation.id, actor)
       : cancellation;
+  }
+
+  async notifyCancellationRequested(cancellation, order, items = []) {
+    if (cancellation.status !== "requested") return;
+    const { publishUseCase } = require("../../notification/services/publish-use-case");
+    const sellerIds = [...new Set(items.map(item => String(item.sellerId || item.seller_id || "")).filter(Boolean))];
+    const recipients = [
+      ...(cancellation.buyer_id ? [{ id: String(cancellation.buyer_id), type: "buyer" }] : []),
+      ...sellerIds.map(id => ({ id, type: "seller" })),
+    ];
+    await Promise.all(recipients.map(recipient => publishUseCase("N047", recipient.id, {
+      cancellationId: String(cancellation.id), cancellationNumber: cancellation.cancellation_number,
+      orderId: String(cancellation.order_id), orderNumber: order.order_number,
+      status: "requested", recipientType: recipient.type, targetType: "order",
+      viewUrl: recipient.type === "buyer"
+        ? `/orders/${encodeURIComponent(cancellation.order_id)}`
+        : `/app/orders/view/${encodeURIComponent(cancellation.order_id)}`,
+    }, String(cancellation.id))));
   }
 
   async approveCancellation(cancellationId, payload = {}, actor = {}) {
@@ -1384,6 +1403,16 @@ class CancellationService {
   }
 
   async publishCancellationEvent(cancellation, actor) {
+    const rawItems = this.parseJson(cancellation.items, []);
+    const items = (Array.isArray(rawItems) ? rawItems : []).map(item => ({
+      sellerId: item.sellerId || item.seller_id,
+      orderItemId: item.orderItemId || item.order_item_id,
+      productId: item.productId || item.product_id,
+      productName: item.productTitle || item.product_title,
+      variantSku: item.variantSku || item.variant_sku,
+      quantity: item.quantity,
+    }));
+    const sellerIds = [...new Set(items.map(item => String(item.sellerId || "")).filter(id => id && id !== "platform"))];
     await eventPublisher.publish(makeEvent(
       DOMAIN_EVENTS.ORDER_CANCELLED_V1,
       {
@@ -1391,6 +1420,8 @@ class CancellationService {
         cancellationNumber: cancellation.cancellation_number,
         orderId: cancellation.order_id,
         buyerId: cancellation.buyer_id,
+        sellerIds,
+        items,
         scope: cancellation.scope,
         status: cancellation.status,
         refundStatus: cancellation.refund_status,

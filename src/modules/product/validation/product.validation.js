@@ -720,6 +720,7 @@ const reviewProductRevisionSchema = Joi.object({
 
 const bulkProductSchema = Joi.object({
   body: Joi.object({
+    reason: Joi.string().trim().max(1000).allow("", null),
     productIds: Joi.array().items(Joi.string()).min(1).max(100).required(),
     status: Joi.string().valid(...Object.values(PRODUCT_STATUS)),
     visibility: Joi.string().valid(...Object.values(PRODUCT_VISIBILITY)),

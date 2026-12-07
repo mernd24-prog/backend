@@ -857,7 +857,9 @@ class TaxService {
     if (!recipient.email) {
       throw new AppError("Recipient email is required for email dispatch", 400);
     }
-    const htmlDocument = documentRendererService.render(document, { format: "html" });
+    const htmlDocument = documentType === "credit_note"
+      ? null
+      : documentRendererService.render(document, { format: "html" });
     const textDocument = documentRendererService.render(document, { format: "text" });
     const queueItem = await NotificationQueueModel.create({
       userId: recipient.userId || source.buyer_id || source.seller_id || actor.userId || "tax-document-recipient",
@@ -878,7 +880,7 @@ class TaxService {
     });
 
     await this.enqueueTaxDocumentEmail(queueItem, {
-      html: htmlDocument.body,
+      html: htmlDocument?.body,
       text: textDocument.body,
     });
     return queueItem;
@@ -942,8 +944,51 @@ class TaxService {
     return { items, total, page, limit };
   }
 
+  async renderCreditNoteEmail(queueItem) {
+    const creditNote = await this.taxRepository.findCreditNoteById(queueItem.payload?.documentId);
+    if (!creditNote) throw new AppError("Credit note not found", 404);
+    const invoice = creditNote.invoice_id
+      ? await this.taxRepository.findInvoiceById(creditNote.invoice_id)
+      : null;
+    const document = this.buildCreditNoteDocument(creditNote, invoice);
+    const recipient = this.resolveDocumentRecipient(creditNote, invoice);
+    const template = renderEmailTemplate({
+      templateKey: "credit_note_generated",
+      recipientType: recipient.recipientType === "seller" ? "seller" : "customer",
+      subject: queueItem.subject || document.subtitle,
+      message: "Your credit note is ready. Please find the PDF attached to this email for your records.",
+      payload: {
+        creditNoteNumber: creditNote.credit_note_number,
+        orderId: creditNote.order_id,
+        orderNumber: document.data?.creditNote?.orderNumber,
+        orderLink: document.data?.creditNote?.orderId
+          ? `${String(process.env.CUSTOMER_APP_URL || process.env.WEB_APP_URL || "").replace(/\/+$/, "")}/orders/${encodeURIComponent(document.data.creditNote.orderId)}`
+          : null,
+        creditNoteAmount: creditNote.total_amount,
+        reason: creditNote.reason,
+        generatedAt: creditNote.issued_at || creditNote.created_at,
+        status: "generated",
+      },
+    });
+    const pdf = documentRendererService.render(document, { format: "pdf" });
+    return {
+      html: template.html,
+      text: template.text,
+      attachments: [{
+        filename: pdf.fileName,
+        content: pdf.body,
+        contentType: "application/pdf",
+      }],
+    };
+  }
+
   async sendQueuedTaxDocument(queueItem, rendered = {}) {
     try {
+      // Rebuild in the worker so queued jobs and manual retries use the same theme
+      // and PDF attachment, without serializing PDF buffers into Redis.
+      if (queueItem.payload?.documentType === "credit_note") {
+        rendered = await this.renderCreditNoteEmail(queueItem);
+      }
       const fallbackTemplate = rendered.html
         ? null
         : renderEmailTemplate({
@@ -962,6 +1007,7 @@ class TaxService {
         subject: queueItem.subject || "Tax document",
         html: rendered.html || fallbackTemplate.html,
         text: rendered.text || fallbackTemplate?.text || queueItem.body || "",
+        attachments: rendered.attachments || [],
       });
       queueItem.status = "sent";
       queueItem.attempts = Number(queueItem.attempts || 0) + 1;

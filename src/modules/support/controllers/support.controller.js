@@ -11,6 +11,11 @@ class SupportController {
     res.status(201).json(okResponse(query, { message: "Support query submitted successfully" }));
   };
 
+  createPublicQuery = async (req, res) => {
+    const query = await this.supportService.createPublicQuery(req.body);
+    res.status(201).json(okResponse(query, { message: "Support query submitted successfully" }));
+  };
+
   listMine = async (req, res) => {
     const result = await this.supportService.listMine(req.query, req.auth);
     res.json(okResponse(result.items, {

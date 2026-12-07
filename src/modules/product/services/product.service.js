@@ -4943,9 +4943,14 @@ class ProductService {
 
   // ─── Bulk operations ─────────────────────────────────────────────────────
 
-  async bulkUpdateStatus(productIds, status, actor) {
+  async bulkUpdateStatus(productIds, status, actor, reason = "") {
     const products = await this.productRepository.findByIds(productIds);
     const requestedCount = new Set(productIds.map((id) => String(id))).size;
+    const deactivationReason = String(reason || "").trim();
+    if (!isSellerRole(actor) && status === PRODUCT_STATUS.INACTIVE &&
+      products.some(product => product.status !== PRODUCT_STATUS.INACTIVE) && !deactivationReason) {
+      throw new AppError("Deactivation reason is required", 400);
+    }
     if (!products.length || products.length !== requestedCount) {
       throw new AppError(
         "One or more products were not found for bulk update",
@@ -4989,8 +4994,8 @@ class ProductService {
     }
 
     await Promise.all(
-      products.map((product) =>
-        this.productRepository.update(product._id, {
+      products.map(async (product) => {
+        const updated = await this.productRepository.update(product._id, {
           status,
           lastUpdatedBy: actor.userId,
           ...(status === PRODUCT_STATUS.ACTIVE
@@ -5004,10 +5009,12 @@ class ProductService {
             toRevisionStatus:
               product.revisionStatus || PRODUCT_REVISION_WORKFLOW_STATUS.NONE,
             actor,
-            reason: "bulk_status_update",
+            reason: deactivationReason || "bulk_status_update",
           }),
-        }),
-      ),
+        });
+        await this.notifySellerProductDeactivated(product, updated, actor, deactivationReason);
+        return updated;
+      }),
     );
 
     if (status === PRODUCT_STATUS.ACTIVE) {
@@ -5519,12 +5526,28 @@ class ProductService {
     return duplicate;
   }
 
+  async notifySellerProductDeactivated(previous, updated, actor, reason) {
+    if (isSellerRole(actor) || !updated || !previous.sellerId ||
+      previous.status === PRODUCT_STATUS.INACTIVE || updated.status !== PRODUCT_STATUS.INACTIVE) return;
+    await require("../../notification/services/publish-use-case").publishUseCase("N022", String(previous.sellerId), {
+      recipientType: "seller", sellerId: String(previous.sellerId),
+      productId: String(updated._id || updated.id), productName: updated.title || previous.title,
+      sku: updated.sku || previous.sku, status: updated.status, reason,
+      targetType: "product", viewUrl: "/app/products",
+    }, `${updated._id || updated.id}:${updated.updatedAt?.toISOString?.() || updated.updatedAt || JSON.stringify(updated.statusHistory)}`);
+  }
+
   async changeProductStatus(productId, payload = {}, actor = {}) {
     const existingProduct = await this.productRepository.findById(productId);
     if (!existingProduct) throw new AppError("Product not found", 404);
     this.assertCanAccessManagementProduct(existingProduct, actor);
 
     const nextStatus = payload.status;
+    const deactivationReason = String(payload.reason || payload.rejectionReason || "").trim();
+    if (!isSellerRole(actor) && nextStatus === PRODUCT_STATUS.INACTIVE &&
+      existingProduct.status !== PRODUCT_STATUS.INACTIVE && !deactivationReason) {
+      throw new AppError("Deactivation reason is required", 400);
+    }
     if (!Object.values(PRODUCT_STATUS).includes(nextStatus)) {
       throw new AppError("Invalid product status", 400);
     }
@@ -5603,6 +5626,7 @@ class ProductService {
       this._deleteFromIndex(productId);
     }
     this._invalidateProductCache();
+    await this.notifySellerProductDeactivated(existingProduct, updatedProduct, actor, deactivationReason);
     return updatedProduct;
   }
 

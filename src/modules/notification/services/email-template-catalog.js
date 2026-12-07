@@ -296,10 +296,14 @@ const EMAIL_TEMPLATE_DEFINITIONS = {
     icon: EMAIL_ICONS.auth,
   },
   auth_password_changed: {
-    subject: "Your Sam Global password was changed",
-    title: "Password Changed",
-    intro: () => "Your account password was changed successfully. If this was not you, contact support immediately.",
-    rows: authRows,
+    subject: "Your password was changed",
+    title: "Your password was changed",
+    intro: () => "Your password was changed. If this was not you, contact support immediately and secure your account.",
+    rows: (payload) => compactRows([
+      row("Action", humanize(payload.action || "password_changed")),
+      row("Account", payload.accountType || "Account owner"),
+      row("Email", payload.email),
+    ]),
     icon: EMAIL_ICONS.auth,
   },
   account_welcome: {
@@ -431,10 +435,17 @@ const EMAIL_TEMPLATE_DEFINITIONS = {
     ctaText: "View invoice",
   },
   credit_note_generated: {
-    subject: "Credit Note Generated",
-    title: "Credit Note Generated",
-    intro: () => "Your credit note is ready and available in your account.",
-    rows: returnRows,
+    subject: "Credit note available",
+    title: "Credit note available",
+    intro: () => "A credit note was generated for an adjustment. Review the credit note details and its linked order or refund.",
+    rows: (payload) => compactRows([
+      row("Credit note number", payload.creditNoteNumber),
+      row("Order ID", payload.orderNumber || payload.orderId),
+      row("Order link", payload.orderLink),
+      row("Credit note amount", payload.creditNoteAmount, "money"),
+      row("Reason", payload.reason),
+      row("Generated date", payload.generatedAt),
+    ]),
     ctaText: "View document",
   },
   support_ticket_created: {
@@ -553,11 +564,26 @@ const EMAIL_TEMPLATE_DEFINITIONS = {
     rows: growthRows,
     ctaText: "View rewards",
   },
+  usecase_reward_credited: {
+    subject: "Reward credited",
+    title: "Reward credited",
+    intro: () => "A reward was credited to your account. Review the reward record and its available or locked state.",
+    rows: growthRows,
+    ctaText: "View rewards",
+  },
   growth_order_reward_pending: {
     subject: "Growth Partner Order Reward Pending",
     title: "Growth Partner Order Reward Pending",
     intro: ({ orderNumber }) =>
       `An order${publicValue(orderNumber) ? ` ${publicValue(orderNumber)}` : ""} was placed using your Growth Partner code. Your reward remains pending until the configured release conditions are met.`,
+    rows: growthRows,
+    ctaText: "View rewards",
+  },
+  usecase_referral_reward_pending: {
+    subject: "Referral reward pending",
+    title: "Referral reward pending",
+    intro: ({ orderNumber }) =>
+      `A referral order${publicValue(orderNumber) ? ` ${publicValue(orderNumber)}` : ""} was recorded. Your reward remains pending until the configured release conditions are met.`,
     rows: growthRows,
     ctaText: "View rewards",
   },
@@ -635,6 +661,7 @@ function renderEmailTemplate({
   ctaUrl = "",
 } = {}) {
   const resolvedKey = resolveTemplateKey({ templateKey, eventName, recipientType, payload });
+  const isPasswordChanged = resolvedKey === "auth_password_changed";
   const definition = EMAIL_TEMPLATE_DEFINITIONS[resolvedKey] || { ...EMAIL_TEMPLATE_DEFINITIONS.notification_generic, title: subject || "Account update", intro: () => message || "An update is available in your account." };
   const title = subject || definition.subject;
   const heading = resolvedKey?.startsWith("usecase_") ? title : definition.title || title;
@@ -654,8 +681,15 @@ function renderEmailTemplate({
   const bodyIntroHtml = resolvedKey === "product_submitted_admin"
     ? `A seller ${escapeHtml(payload.action === "updated" ? "updated" : "added")} <span style="color:#9a6500;">${escapeHtml(payload.productName || "a product")}</span>. Please review the product details.`
     : escapeHtml(bodyIntro);
+  const recipientName = recipientNameOf(payload) || "User";
+  // Keep authentication greetings consistent with the OTP template. Usernames
+  // are often stored in lowercase (for example, shivanikadu2004), but the
+  // greeting should read naturally as Shivanikadu2004.
+  const displayName = /^(auth_|account_welcome)/.test(resolvedKey || "")
+    ? recipientName.toLocaleLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (_, separator, letter) => separator + letter.toLocaleUpperCase())
+    : recipientName;
   const greeting = /^auth_|account_welcome/.test(resolvedKey || "")
-    ? `Hello ${recipientNameOf(payload) || "User"},`
+    ? `Hello ${displayName},`
     : "";
   const button = safeCtaUrl && definition.ctaText
     ? `<p style="margin:28px 0 0;"><a href="${escapeHtml(safeCtaUrl)}" style="display:inline-block;background:#d9a327;color:#0a1450;text-decoration:none;border-radius:999px;padding:13px 26px;font-weight:800;font-size:12px;">${escapeHtml(definition.ctaText)}</a></p>`
@@ -664,7 +698,7 @@ function renderEmailTemplate({
     .map((item) => {
       const isStatus = /status/i.test(item.label);
       const isLowStockCount = /available stock/i.test(item.label) && Number(item.value) <= Number(payload.threshold || 0);
-      const isLongValue = resolvedKey !== "account_welcome" && (String(item.value || "").length > 24 || String(item.value || "").includes("@"));
+      const isLongValue = resolvedKey !== "account_welcome" && !isPasswordChanged && (String(item.value || "").length > 24 || String(item.value || "").includes("@"));
       const valueStyle = isStatus
         ? "display:inline-block;background:#fff1d6;color:#b06000;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;"
         : isLowStockCount
@@ -676,7 +710,7 @@ function renderEmailTemplate({
         <td colspan="2" style="padding:5px 0 5px;color:#8a91a7;font-size:12px;border-bottom:0;vertical-align:top;">${escapeHtml(item.label)}</td>
       </tr>
       <tr>
-        <td colspan="2" style="padding:0 0 13px;border-bottom:1px solid #eef0f4;text-align:right;vertical-align:top;"><span style="${valueStyle}">${escapeHtml(item.value)}</span></td>
+        <td colspan="2" style="padding:0 0 13px;border-bottom:1px solid #eef0f4;text-align:${isPasswordChanged ? "left" : "right"};vertical-align:top;overflow-wrap:anywhere;"><span style="${valueStyle}">${escapeHtml(item.value)}</span></td>
       </tr>`;
       }
       return `
@@ -708,6 +742,7 @@ function renderEmailTemplate({
           .sg-code { font-size: 38px !important; letter-spacing: 9px !important; padding-left: 8px !important; padding-right: 8px !important; }
           .sg-code-cell { padding: 8px 12px 24px !important; }
           .sg-trust-item { display: block !important; width: 100% !important; box-sizing: border-box !important; padding: 14px 0 !important; border-right:0 !important; border-bottom:1px solid #e6e9f2 !important; }
+          ${isPasswordChanged ? ".sg-trust-column { display:inline-block !important; vertical-align:top !important; width:33.333% !important; max-width:none !important; box-sizing:border-box !important; border-bottom:0 !important; } .sg-trust-column .sg-trust-icon { display:block !important; width:32px !important; padding:0 0 6px !important; } .sg-trust-column .sg-trust-icon + td { display:block !important; } .sg-card { table-layout:fixed !important; } .sg-body, .sg-footer { overflow-wrap:anywhere !important; word-break:break-word !important; }" : ""}
         }
       </style>
     </head>
@@ -745,7 +780,7 @@ function renderEmailTemplate({
                   ${renderOtpCodeBlock(isOtpTemplate ? payload.otp : null, payload.validityMinutes)}
                   ${detailRows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eef0f4;">${detailRows}</table>` : ""}
                   ${button}
-                  <div class="sg-trust">${renderTrustStrip()}</div>
+                  <div class="sg-trust">${renderTrustStrip({ responsive: isPasswordChanged })}</div>
                 </td>
               </tr>
               <tr>

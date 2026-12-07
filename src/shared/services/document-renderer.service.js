@@ -1643,8 +1643,30 @@ getBoxLabelView(document = {}) {
 
     const text = (value, x, yy, size = 9, bold = false, align = "left", color = "0.10 0.11 0.14") => {
       const safe = this.escapePdfText(value);
-      const approximateWidth = safe.length * size * 0.5;
-      const tx = align === "right" ? x - approximateWidth : x;
+          const regularWidths = {
+            " ": 278, "!": 278, "\"": 355, "#": 556, "$": 556, "%": 889, "&": 667, "'": 191,
+            "(": 333, ")": 333, "*": 389, "+": 584, ",": 278, "-": 333, ".": 278, "/": 278,
+            "0": 556, "1": 556, "2": 556, "3": 556, "4": 556, "5": 556, "6": 556, "7": 556, "8": 556, "9": 556,
+            ":": 278, ";": 278, "<": 584, "=": 584, ">": 584, "?": 556, "@": 1015,
+            A: 667, B: 667, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 500, K: 667, L: 556, M: 833,
+            N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+            "[": 278, "\\": 278, "]": 278, "^": 469, _: 556, "`": 333,
+            a: 556, b: 556, c: 500, d: 556, e: 556, f: 278, g: 556, h: 556, i: 222, j: 222, k: 500, l: 222, m: 833,
+            n: 556, o: 556, p: 556, q: 556, r: 333, s: 500, t: 278, u: 556, v: 500, w: 722, x: 500, y: 500, z: 500,
+          };
+      const boldWidths = {
+        A:722, B:722, C:722, D:722, E:667, F:611, G:778, H:722, I:278,
+        J:556, K:722, L:611, M:833, N:722, O:778, P:667, Q:778, R:722,
+        S:667, T:611, U:722, V:667, W:944, X:667, Y:667, Z:611,
+        a:556, b:611, c:556, d:611, e:556, f:333, g:611, h:611, i:278,
+        j:278, k:556, l:278, m:889, n:611, o:611, p:611, q:611, r:389,
+        s:556, t:333, u:611, v:556, w:778, x:556, y:556, z:500,
+        " ":278, "/":278, "-":333, ":":333,
+      };
+      const widths = bold ? boldWidths : regularWidths;
+      const measuredWidth = Array.from(String(value)).reduce((sum, char) => sum + (widths[char] ?? 556), 0) * size / 1000;
+      const tx = align === "right" ? x - measuredWidth
+        : align === "center" ? x - measuredWidth / 2 : x;
       commands.push(
         `${color} rg`,
         "BT",
@@ -1689,7 +1711,7 @@ getBoxLabelView(document = {}) {
     const sectionTitle = (title) => {
       ensure(48);
       fill(36, y - 18, 523, 24, 0.95, 0.93, 0.87);
-      text(title, 44, y - 3, 10, true);
+      text(title, 297.5, y - 3, 10, true, "center");
       y -= 34;
     };
     const keyValueRows = (rows = [], options = {}) => {
@@ -1749,17 +1771,26 @@ getBoxLabelView(document = {}) {
       sectionTitle("Item-wise settlement lines");
       const headers = tableRows[0].slice(0, 7);
       const dataRows = tableRows.slice(1);
-      const colX = [42, 116, 184, 252, 330, 408, 484];
-      ensure(36);
-      fill(38, y - 15, 516, 22, 0.95, 0.93, 0.87);
-      headers.forEach((header, index) => text(compact(header, 12), colX[index], y - 2, 7, true));
-      y -= 28;
-      dataRows.forEach((row) => {
-        ensure(34);
-        row.slice(0, 7).forEach((cell, index) => {
-          text(compact(cell, index === 0 ? 13 : 11), colX[index], y, 7);
+      const columnEdges = [36, 110, 178, 246, 324, 402, 478, 559];
+      const columnCenter = (index) => (columnEdges[index] + columnEdges[index + 1]) / 2;
+      const tableHeader = () => {
+        fill(36, y - 15, 523, 22, 0.95, 0.93, 0.87);
+        headers.forEach((header, index) => {
+          text(compact(header, 12), columnCenter(index), y - 2, 7, true, "center");
         });
-        line(38, y - 8, 554, y - 8, 0.25, 0.86);
+        y -= 28;
+      };
+      ensure(62);
+      tableHeader();
+      dataRows.forEach((row) => {
+        if (y - 34 < 54) {
+          startPage();
+          tableHeader();
+        }
+        row.slice(0, 7).forEach((cell, index) => {
+          text(compact(cell, index === 0 ? 13 : 11), columnCenter(index), y, 7, false, "center");
+        });
+        line(36, y - 8, 559, y - 8, 0.25, 0.86);
         y -= 22;
       });
     }
@@ -2342,10 +2373,6 @@ renderBoxLabelPdf(document = {}) {
         totalAmount: customerPlatformFeeInvoiceValue,
       }]
       : visibleInvoiceItems;
-    const invoiceRowsPerPage = 8;
-      const pageItems = this.chunk(receiptItems.length ? receiptItems : [{}], invoiceRowsPerPage);
-      const streams = pageItems.map((pageRows, pageIndex) => {
-        const commands = [];
         const pdfTextWidth = (value, size = 7) => {
           const widths = {
             " ": 278, "!": 278, "\"": 355, "#": 556, "$": 556, "%": 889, "&": 667, "'": 191,
@@ -2361,6 +2388,42 @@ renderBoxLabelPdf(document = {}) {
           const total = String(value || "").split("").reduce((sum, char) => sum + (widths[char] || 556), 0);
           return (total / 1000) * size;
         };
+    const titleLines = (item) => {
+      const title = String(item.description || item.productTitle || item.product_title || (items.length ? "Item" : "No line items")).replace(/\s+/g, " ").trim();
+      const lines = [];
+      let current = "";
+      for (const word of title.split(" ")) {
+        if (current && pdfTextWidth(`${current} ${word}`, 8) > 185) {
+          lines.push(current);
+          current = "";
+        }
+        for (const character of word) {
+          if (pdfTextWidth(current + character, 8) > 185) {
+            lines.push(current);
+            current = "";
+          }
+          current += character;
+        }
+        current += " ";
+      }
+      if (current.trim()) lines.push(current.trim());
+      return lines;
+    };
+    const rowHeight = (item) => Math.max(34, titleLines(item).length * 10 + 28);
+    const pageItems = [[]];
+    let pageHeight = 0;
+    for (const item of receiptItems.length ? receiptItems : [{}]) {
+      const height = rowHeight(item);
+      if (pageHeight + height > 250 && pageItems[pageItems.length - 1].length) {
+        pageItems.push([]);
+        pageHeight = 0;
+      }
+      pageItems[pageItems.length - 1].push(item);
+      pageHeight += height;
+    }
+    let rowNumber = 0;
+    const streams = pageItems.map((pageRows, pageIndex) => {
+      const commands = [];
         const text = (value, x, y, size = 7, bold = false, align = "left") => {
           let safe = this.escapePdfText(value);
         const tx = align === "right" ? x - pdfTextWidth(value, size) : x;
@@ -2576,8 +2639,7 @@ renderBoxLabelPdf(document = {}) {
       text(isCreditNote ? "Value Reversed" : "Invoice Value", tableRightEdge, 540, 8, true, "right");
 
       let y = 514;
-      pageRows.forEach((item, index) => {
-        const title = item.description || item.productTitle || item.product_title || (items.length ? "Item" : "No line items");
+      pageRows.forEach((item) => {
         const lineType = String(item.lineType || item.line_type || "");
         const hsn = item.hsnCode || item.hsn_code ||
           (isCommission ? PLATFORM_COMMISSION_SAC_CODE : "") ||
@@ -2590,8 +2652,10 @@ renderBoxLabelPdf(document = {}) {
           Number(item.cgstAmount ?? item.cgst_amount ?? 0) + Number(item.sgstAmount ?? item.sgst_amount ?? 0) + Number(item.igstAmount ?? item.igst_amount ?? 0);
         const total = item.totalAmount ?? item.total_amount ??
           (Number(taxable || 0) + Number(tax || 0));
-        text(String(pageIndex * invoiceRowsPerPage + index + 1), 43, y, 8);
-        text(compact(title, isCreditNote ? 30 : 34), 62, y, 8, true);
+        text(String(++rowNumber), 43, y, 8);
+        const wrappedTitle = titleLines(item);
+        wrappedTitle.forEach((titleLine, titleIndex) => text(titleLine.trim(), 62, y - titleIndex * 10, 8, true));
+        const detailsY = y - wrappedTitle.length * 10 - 1;
         const sku = item.productSku || item.variantSku || item.product_sku || item.variant_sku;
         const lineDetails = [];
         if (isCommission && Number(item.commissionRate || 0) > 0) {
@@ -2602,7 +2666,7 @@ renderBoxLabelPdf(document = {}) {
           lineDetails.push(`Reversal: ${(Number(item.reversalWeight || 0) * 100).toFixed(2)}%`);
         }
         if (lineDetails.length) {
-          text(compact(lineDetails.join(" | "), 58), 62, y - 11, 7);
+          text(compact(lineDetails.join(" | "), 48), 62, detailsY, 7);
         }
         const customerPromotion = Number(
           item.customerDiscountAmount ?? item.discountAmount ?? item.discount_amount ?? 0,
@@ -2615,15 +2679,15 @@ renderBoxLabelPdf(document = {}) {
             : partnerFunding > 0
               ? "payment partner funded"
               : "seller funded";
-          text(`Promotion: -${money(customerPromotion)} (${fundingLabel})`, 140, y - 11, 7);
+          text(`Promotion: -${money(customerPromotion)} (${fundingLabel})`, 62, detailsY - 10, 7);
         }
         text(hsn, 270, y, 8);
         text(isCreditNote ? reversalQty(qty) : String(qty), 330, y, 8);
         text(isCreditNote ? reversalMoney(taxable) : money(taxable), 414, y, 8, false, "right");
         text(isCreditNote ? reversalMoney(tax) : money(tax), 484, y, 8, false, "right");
         text(isCreditNote ? reversalMoney(total) : money(total), tableRightEdge, y, 8, true, "right");
-        line(contentLeftEdge, y - 18, contentRightEdge, y - 18, 0.35, 0.75);
-        y -= 34;
+        line(contentLeftEdge, y - rowHeight(item) + 12, contentRightEdge, y - rowHeight(item) + 12, 0.35, 0.75);
+        y -= rowHeight(item);
       });
 
       if (pageIndex === pageItems.length - 1) {
@@ -2642,7 +2706,9 @@ renderBoxLabelPdf(document = {}) {
           add(platformFeeIsInclusive ? "Platform fee taxable value" : "Platform fee base", customerPlatformFeeAmount, false, true);
           add(platformFeeIsInclusive ? `Included GST on platform fee (${platformFeeGstRate}%)` : "GST on platform fee", customerPlatformFeeTaxAmount, false, true);
         } else {
-          add("Subtotal", amounts.grossSalesAmount || amounts.taxableAmount);
+          add(isSellerCustomer ? "Taxable value" : "Subtotal", isSellerCustomer
+            ? (amounts.taxableAmount ?? visibleInvoiceItems.reduce((sum, item) => sum + Number(item.taxableAmount ?? item.taxable_amount ?? 0), 0))
+            : amounts.grossSalesAmount || amounts.taxableAmount, false, isSellerCustomer);
           add("Customer Promotion", amounts.customerDiscountAmount ?? amounts.discountAmount, true);
           const sellerShipping = isSellerCustomer
             ? Number(amounts.shippingCollectedForSellerAmount || 0)
@@ -2658,7 +2724,7 @@ renderBoxLabelPdf(document = {}) {
           const displayedTax = taxTotal || amounts.taxAmount || amounts.productTaxLiabilityAmount;
           add(isCommission
             ? "GST on Commission"
-            : Number(amounts.taxPayableAmount || 0) > 0
+            : isSellerCustomer || Number(amounts.taxPayableAmount || 0) > 0
               ? "GST"
               : "Included GST (information only)", displayedTax);
         }

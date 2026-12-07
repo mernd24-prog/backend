@@ -1195,7 +1195,7 @@
       "status": "partial",
       "subject": "Credit note available",
       "title": "Credit note available",
-      "message": "A credit note was generated for an adjustment. Review the document and its linked order or refund.",
+      "message": "A credit note was generated for an adjustment. Review the credit note amount and its linked order or refund.",
       "ctaText": "View credit note",
       "assessment": "Event exists; customer compact feed hides it and seller generic email excludes it.",
       "deliveryVerified": false,
