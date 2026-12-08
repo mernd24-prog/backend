@@ -21,7 +21,14 @@ module.exports = { shouldNotify };
 // Stable identities merge equivalent domain events; never use orderId alone for refunds.
 function notificationIdentity(eventName, payload = {}, now = Date.now()) {
   const orderId = payload.orderId || payload.order_id;
+  if (orderId && eventName === E.ORDER_CREATED_V1) return `order:${orderId}:received`;
   if (orderId && (eventName === E.ORDER_PAID_V1 || (eventName === E.ORDER_STATUS_UPDATED_V1 && statusOf(payload) === 'confirmed'))) return `order:${orderId}:confirmed`;
+  if (orderId && [E.ORDER_CANCELLED_V1, E.ORDER_PAYMENT_FAILED_V1].includes(eventName)) {
+    return `order:${orderId}:${eventName}:${statusOf(payload) || "completed"}`;
+  }
+  if (orderId && eventName === E.ORDER_STATUS_UPDATED_V1) {
+    return `order:${orderId}:status:${statusOf(payload) || "updated"}`;
+  }
   const refundId = payload.refundId || payload.refund_id || payload.refundReference || payload.paymentReference || payload.referenceId;
   if ([E.RETURN_REFUNDED_V1, E.REFUND_PROCESSED_V1, E.PAYMENT_REFUNDED_V1].includes(eventName) && refundId) return `refund:${refundId}:processed`;
   if (eventName === E.SHIPMENT_DELIVERED_V1 && orderId) return `shipment:${payload.shipmentId || orderId}:delivered`;
@@ -37,6 +44,21 @@ function notificationIdentity(eventName, payload = {}, now = Date.now()) {
   if (eventName === E.SELLER_PAYOUT_STATUS_UPDATED_V1 && payload.payoutId) return `payout:${payload.payoutId}:${statusOf(payload)}`;
   if ([E.RETURN_STATUS_UPDATED_V1, E.RETURN_RECEIVED_V1, E.RETURN_REFUNDED_V1].includes(eventName) && payload.returnId) {
     return `return:${payload.returnId}:${statusOf(payload) || eventName}:${payload.notificationRevision || payload.qcReviewStatus || payload.updatedAt || ""}`;
+  }
+  if (eventName === E.RETURN_REQUESTED_V1 && payload.returnId) {
+    return `return:${payload.returnId}:requested`;
+  }
+  const supportId = payload.queryId || payload.ticketId || payload.supportQueryId;
+  if (supportId && [E.SUPPORT_STATUS_UPDATED_V1, E.SUPPORT_REPLY_CREATED_V1].includes(eventName)) {
+    return `support:${supportId}:${eventName}:${statusOf(payload) || payload.replyId || "updated"}`;
+  }
+  const dealId = payload.dealId || payload.deal_id;
+  if (dealId && [E.DEAL_APPROVED_V1, E.DEAL_REJECTED_V1, E.DEAL_CANCELLED_V1, E.DEAL_UPDATED_V1].includes(eventName)) {
+    return `deal:${dealId}:${eventName}:${statusOf(payload) || "updated"}`;
+  }
+  const warrantyId = payload.warrantyId || payload.claimId || payload.warrantyClaimId;
+  if (warrantyId && [E.WARRANTY_REGISTERED_V1, E.WARRANTY_CLAIMED_V1, E.WARRANTY_CLAIM_STATUS_UPDATED_V1].includes(eventName)) {
+    return `warranty:${warrantyId}:${eventName}:${statusOf(payload) || "updated"}`;
   }
   return null;
 }

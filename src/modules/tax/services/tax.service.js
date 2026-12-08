@@ -92,6 +92,8 @@ class TaxService {
         invoiceType: INVOICE_TYPES.ORDER_CUSTOMER,
         orderStatus: order.status,
         orderNumber: order.order_number,
+        buyer: this.buildBuyerSnapshot(order),
+        shippingAddress,
         items: (order.items || []).map((item) => ({
           ...this.buildInvoiceItem(item),
           productId: item.product_id,
@@ -1630,6 +1632,7 @@ class TaxService {
       orderItemId: item.orderItemId || item.order_item_id || orderItem?.id || null,
       productId: item.productId || item.product_id || orderItem?.product_id || null,
       productTitle: item.productTitle || item.product_title || orderItem?.product_title || null,
+      hsnCode: orderItem?.hsn_code || orderItem?.hsnCode || item.hsnCode || item.hsn_code || null,
       sellerId: item.sellerId || item.seller_id || orderItem?.seller_id || null,
       organizationId: item.organizationId || item.organization_id || orderItem?.organization_id || null,
       storeId: item.storeId || item.store_id || orderItem?.store_id || null,
@@ -2032,12 +2035,17 @@ class TaxService {
 
   buildBuyerSnapshot(order = {}) {
     const buyer = order.relations?.buyer || {};
+    const shippingAddress = this.normalizeJson(order.shipping_address, {});
+    const billingAddress = this.normalizeJson(order.billing_address, {});
     return {
       buyerId: order.buyer_id,
-      email: buyer.email || null,
-      phone: buyer.phone || null,
+      fullName: billingAddress.fullName || billingAddress.full_name || billingAddress.name ||
+        buyer.fullName || buyer.full_name || shippingAddress.fullName || shippingAddress.full_name || shippingAddress.name || null,
+      email: buyer.email || billingAddress.email || shippingAddress.email || null,
+      phone: buyer.phone || billingAddress.phone || shippingAddress.phone || null,
       profile: buyer.profile || {},
-      shippingAddress: this.normalizeJson(order.shipping_address, {}),
+      ...(Object.keys(billingAddress).length ? { billingAddress } : {}),
+      shippingAddress,
     };
   }
 
@@ -2246,8 +2254,14 @@ class TaxService {
       : metadata.items || metadata.lineItems || [];
     const currency = invoice.currency || "INR";
     const seller = metadata.seller || {};
-    const buyer = metadata.buyer || {};
-    const shippingAddress = metadata.shippingAddress || buyer.shippingAddress || {};
+    const buyer = {
+      ...(context.order ? this.buildBuyerSnapshot(context.order) : {}),
+      ...this.normalizeJson(metadata.buyer, {}),
+    };
+    const shippingAddress = [metadata.shippingAddress, buyer.shippingAddress, context.order?.shipping_address]
+      .map((address) => this.normalizeJson(address, {}))
+      .find((address) => Object.keys(address).length) || {};
+    buyer.shippingAddress = shippingAddress;
 
     return {
       layout: "invoice",
@@ -2346,6 +2360,21 @@ class TaxService {
     const metadata = this.normalizeJson(creditNote.metadata, {});
     const invoiceMetadata = this.normalizeJson(invoice?.metadata, {});
     const currency = creditNote.currency || invoice?.currency || "INR";
+    const invoiceItems = invoiceMetadata.items || invoiceMetadata.lineItems || [];
+    const items = (metadata.items || []).map((item) => {
+      if (item.hsnCode || item.hsn_code || item.sacCode || item.sac_code) return item;
+      const orderItemId = item.orderItemId || item.order_item_id;
+      const productId = item.productId || item.product_id;
+      const matches = invoiceItems.filter((original) => {
+        if (orderItemId) return String(original.orderItemId || original.order_item_id || "") === String(orderItemId);
+        if (!productId || String(original.productId || original.product_id || "") !== String(productId)) return false;
+        const variant = item.variantSku || item.variant_sku || item.variantId || item.variant_id;
+        return !variant || String(original.variantSku || original.variant_sku || original.variantId || original.variant_id || "") === String(variant);
+      });
+      if (matches.length !== 1) return item;
+      const original = matches[0];
+      return { ...item, hsnCode: original.hsnCode || original.hsn_code || original.sacCode || original.sac_code || null };
+    });
 
     return {
       layout: "credit_note",
@@ -2394,7 +2423,7 @@ class TaxService {
           remainingInvoiceBalance: metadata.remainingInvoiceBalance ?? 0,
           remainingCustomerBalance: metadata.remainingCustomerBalance ?? 0,
         },
-        items: metadata.items || [],
+        items,
         reversalContext: metadata.reversalContext || {
           overallWeight: metadata.reversalRatio ?? metadata.overallWeight ?? null,
           originalTotals: metadata.originalTotals || {},

@@ -385,7 +385,7 @@ class SupportService {
   }
 
   async listForAdmin(filters = {}) {
-    if (!["customer", "seller"].includes(filters.userType)) {
+    if (!["customer", "seller", "public"].includes(filters.userType)) {
       throw new AppError("User type is required", 400);
     }
     return this.supportRepository.list(filters);
@@ -417,8 +417,38 @@ class SupportService {
     }
     const statusChanged = existing.status !== updated.status;
     const replyChanged = String(updated.adminNotes || "").trim() && updated.adminNotes !== existing.adminNotes;
+    if (updated.userType === "public") {
+      if (statusChanged && ["resolved", "closed"].includes(updated.status) && updated.userEmail) {
+        await this.notificationService.queueEmailForUser(null, {
+          subject: `Your support query ${updated.queryId} is ${updated.status}`,
+          message: `Hello ${updated.userName || "there"}, your support query has been marked ${updated.status} by our team. For further assistance, contact samglobalsupport@gmail.com and mention your query reference.`,
+          eventName: "support.public_query.completed",
+          eventId: `${updated.queryId}:${updated.status}`,
+          recipientType: "public",
+          payload: {
+            recipientEmail: updated.userEmail,
+            templateKey: "support_public_query_completed",
+            queryId: updated.queryId,
+            userName: updated.userName,
+            category: updated.category,
+            status: updated.status,
+            subject: updated.subject,
+            adminMessage: updated.adminNotes || null,
+          },
+        });
+      }
+      return updated;
+    }
     if (statusChanged || replyChanged) await eventPublisher.publish(makeEvent(statusChanged ? DOMAIN_EVENTS.SUPPORT_STATUS_UPDATED_V1 : DOMAIN_EVENTS.SUPPORT_REPLY_CREATED_V1, {
-      buyerId: updated.userId, status: updated.status, queryNumber: updated.queryId,
+      buyerId: updated.userId,
+      recipientEmail: updated.userEmail || null,
+      userName: updated.userName,
+      status: updated.status,
+      queryNumber: updated.queryId,
+      queryId: updated.queryId,
+      category: updated.category,
+      subject: updated.subject,
+      adminMessage: updated.adminNotes || null,
       recipientType: updated.userType === "seller" ? "seller" : "buyer",
       targetType: "support", viewUrl: updated.userType === "seller" ? `/app/support?queryId=${encodeURIComponent(updated.queryId)}` : `/support/tickets/${encodeURIComponent(updated.queryId)}`,
     }, { source: "support-module", aggregateId: updated.queryId }));

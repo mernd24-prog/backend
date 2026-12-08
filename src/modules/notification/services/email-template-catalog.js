@@ -41,7 +41,7 @@ const EMAIL_ICONS = {
   success: "",
 };
 
-const { renderTrustStrip } = require("./email-layout");
+const { renderTrustStrip, renderBrandLink } = require("./email-layout");
 
 const renderOtpCodeBlock = (otp, validityMinutes) => {
   if (!otp) return "";
@@ -236,6 +236,7 @@ const supportRows = (payload = {}) => compactRows([
   row("Status", humanize(payload.status)),
   row("Subject", payload.subject),
   row("Message", payload.message),
+  row("Admin message", payload.adminMessage),
 ]);
 
 const growthRows = (payload = {}) => compactRows([
@@ -344,16 +345,16 @@ const EMAIL_TEMPLATE_DEFINITIONS = {
     ctaText: "View status",
   },
   order_created_customer: {
-    subject: "Order Received",
-    title: "Order Received",
-    intro: ({ orderNumber }) => `Your order ${publicValue(orderNumber) || ""} has been received. We will notify you when it moves to the next stage.`,
+    subject: "Order Placed",
+    title: "Order Placed",
+    intro: ({ orderNumber }) => `Your order ${publicValue(orderNumber) || ""} has been placed. Complete payment to confirm your order.`,
     rows: orderRows,
     ctaText: "View order",
   },
   order_paid_customer: {
     subject: "Order Confirmed",
     title: "Order Confirmed",
-    intro: ({ orderNumber }) => `Your order ${publicValue(orderNumber) || ""} has been confirmed. Payment has been received.`,
+    intro: ({ orderNumber }) => `Your order ${publicValue(orderNumber) || ""} has been confirmed and is being prepared.`,
     rows: orderRows,
     ctaText: "View order",
   },
@@ -448,6 +449,12 @@ const EMAIL_TEMPLATE_DEFINITIONS = {
     ]),
     ctaText: "View document",
   },
+  support_public_query_completed: {
+    subject: "Your support query has been completed",
+    title: "Support query update",
+    intro: () => "Our team has completed your support query. Contact official support if you need further assistance.",
+    rows: supportRows,
+  },
   support_ticket_created: {
     subject: "Support Ticket Created",
     title: "Support Ticket Created",
@@ -515,6 +522,11 @@ const EMAIL_TEMPLATE_DEFINITIONS = {
     title: "Seller Product — Review Required",
     intro: ({ action, productName }) => `A seller ${action === "updated" ? "updated" : "added"} ${productName || "a product"}. Please review the product details.`,
     rows: (payload) => compactRows([
+      row("Seller name", payload.sellerName ? titleCase(String(payload.sellerName).toLocaleLowerCase()) : null),
+      row("Store", payload.storeDisplayName),
+      row("Business name", payload.legalBusinessName),
+      row("Seller email", payload.sellerEmail),
+      row("Seller phone", payload.sellerPhone),
       row("Product", payload.productName),
       row("Action", humanize(payload.action)),
       row("Status", humanize(payload.status)),
@@ -663,21 +675,43 @@ function renderEmailTemplate({
   const resolvedKey = resolveTemplateKey({ templateKey, eventName, recipientType, payload });
   const isPasswordChanged = resolvedKey === "auth_password_changed";
   const definition = EMAIL_TEMPLATE_DEFINITIONS[resolvedKey] || { ...EMAIL_TEMPLATE_DEFINITIONS.notification_generic, title: subject || "Account update", intro: () => message || "An update is available in your account." };
-  const title = subject || definition.subject;
-  const heading = resolvedKey?.startsWith("usecase_") ? title : definition.title || title;
-  const intro = typeof definition.intro === "function"
+  const customerCreated = ["order_created_customer", "usecase_order_placed"].includes(resolvedKey) &&
+    ["customer", "buyer"].includes(recipientType);
+  const confirmedCreated = customerCreated && (String(payload.status || payload.orderStatus || "").toLowerCase() === "confirmed" ||
+    ["captured", "paid", "completed"].includes(String(payload.paymentStatus || payload.payment_status || "").toLowerCase()));
+  let title = customerCreated ? (confirmedCreated ? "Order Confirmed" : "Order Placed") : subject || definition.subject;
+  let heading = customerCreated ? title : resolvedKey?.startsWith("usecase_") ? title : definition.title || title;
+  let intro = customerCreated
+    ? confirmedCreated
+      ? `Your order ${publicValue(payload.orderNumber) || ""} has been confirmed. We will notify you when your order is shipped.`
+      : "Your order has been placed. Complete payment to confirm your order."
+    : typeof definition.intro === "function"
     ? definition.intro(payload)
     : definition.intro || message || "";
+  if (resolvedKey === "usecase_online_payment_successful" && ["customer", "buyer"].includes(String(recipientType || "").toLowerCase())) {
+    title = "Order Confirmed";
+    heading = title;
+    intro = `Your order ${publicValue(payload.orderNumber) || ""} has been confirmed and is being prepared.`;
+  }
+  if (resolvedKey === "usecase_delivered") {
+    title = "Order Delivered";
+    heading = title;
+    const orderRef = publicValue(payload.orderNumber, payload.orderId) || "your order";
+    const tracking = publicValue(payload.trackingNumber, payload.tracking_number);
+    intro = `Order ${orderRef} has been delivered. Review the delivered items${tracking ? ` and tracking number ${tracking}` : ""}. Contact support if there is a problem.`;
+  }
   const isAlert = definition.tone === "alert";
   const alertText = definition.alertText || intro;
-  const rows = typeof definition.rows === "function" ? definition.rows(payload) : [];
+  const rows = resolvedKey === "usecase_delivered"
+    ? shipmentRows(payload)
+    : typeof definition.rows === "function" ? definition.rows(payload) : [];
   const preheader = [heading, rows[0]?.value].filter(Boolean).join(" - ");
   const resolvedCtaUrl = ctaUrl || (resolvedKey === "account_welcome" ? customerAppBaseUrl : "");
   const safeCtaUrl = containsPrivateReference(resolvedCtaUrl) || !/^https?:\/\//i.test(resolvedCtaUrl) ? "" : resolvedCtaUrl;
   const isOtpTemplate = (resolvedKey === "auth_otp" || definition.isOtp) && payload.otp;
   const bodyIntro = isOtpTemplate
     ? `Use the verification code below to complete ${humanize(payload.purpose || "verification").toLowerCase()}. If you did not request this, do not share or use the code.`
-    : message || intro;
+    : customerCreated ? intro : message || intro;
   const bodyIntroHtml = resolvedKey === "product_submitted_admin"
     ? `A seller ${escapeHtml(payload.action === "updated" ? "updated" : "added")} <span style="color:#9a6500;">${escapeHtml(payload.productName || "a product")}</span>. Please review the product details.`
     : escapeHtml(bodyIntro);
@@ -695,7 +729,8 @@ function renderEmailTemplate({
     ? `<p style="margin:28px 0 0;"><a href="${escapeHtml(safeCtaUrl)}" style="display:inline-block;background:#d9a327;color:#0a1450;text-decoration:none;border-radius:999px;padding:13px 26px;font-weight:800;font-size:12px;">${escapeHtml(definition.ctaText)}</a></p>`
     : "";
   const detailRows = compactRows(rows)
-    .map((item) => {
+    .map((item, index, items) => {
+      const rowBorder = index < items.length - 1 ? "1px solid #eef0f4" : "0";
       const isStatus = /status/i.test(item.label);
       const isLowStockCount = /available stock/i.test(item.label) && Number(item.value) <= Number(payload.threshold || 0);
       const isLongValue = resolvedKey !== "account_welcome" && !isPasswordChanged && (String(item.value || "").length > 24 || String(item.value || "").includes("@"));
@@ -710,18 +745,18 @@ function renderEmailTemplate({
         <td colspan="2" style="padding:5px 0 5px;color:#8a91a7;font-size:12px;border-bottom:0;vertical-align:top;">${escapeHtml(item.label)}</td>
       </tr>
       <tr>
-        <td colspan="2" style="padding:0 0 13px;border-bottom:1px solid #eef0f4;text-align:${isPasswordChanged ? "left" : "right"};vertical-align:top;overflow-wrap:anywhere;"><span style="${valueStyle}">${escapeHtml(item.value)}</span></td>
+        <td colspan="2" style="padding:0 0 13px;border-bottom:${rowBorder};text-align:${isPasswordChanged ? "left" : "right"};vertical-align:top;overflow-wrap:anywhere;"><span style="${valueStyle}">${escapeHtml(item.value)}</span></td>
       </tr>`;
       }
       return `
       <tr>
-        <td style="padding:5px 0;color:#8a91a7;font-size:12px;border-bottom:1px solid #eef0f4;vertical-align:top;">${escapeHtml(item.label)}</td>
-        <td style="padding:5px 0;border-bottom:1px solid #eef0f4;text-align:right;vertical-align:top;"><span style="${valueStyle}">${escapeHtml(item.value)}</span></td>
+        <td style="padding:5px 0;color:#8a91a7;font-size:12px;border-bottom:${rowBorder};vertical-align:top;">${escapeHtml(item.label)}</td>
+        <td style="padding:5px 0;border-bottom:${rowBorder};text-align:right;vertical-align:top;"><span style="${valueStyle}">${escapeHtml(item.value)}</span></td>
       </tr>`;
     })
     .join("");
   const logoBlock = logoUrl
-    ? `<img src="${escapeHtml(logoUrl)}" width="40" alt="${escapeHtml(brandName)}" style="display:block;width:40px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;">`
+    ? `<img src="${escapeHtml(logoUrl)}" width="40" height="40" alt="SG" style="display:block;width:40px;height:40px;max-width:100%;border:0;outline:none;text-decoration:none;">`
     : `<span style="display:inline-block;width:28px;height:28px;border-radius:7px;background:#d9a327;color:#0a1450;font-size:12px;line-height:28px;text-align:center;font-weight:800;">SG</span>`;
 
   const html = `<!doctype html>
@@ -741,8 +776,7 @@ function renderEmailTemplate({
           .sg-brand-text { font-size: 11px !important; letter-spacing: 1.3px !important; white-space: nowrap !important; }
           .sg-code { font-size: 38px !important; letter-spacing: 9px !important; padding-left: 8px !important; padding-right: 8px !important; }
           .sg-code-cell { padding: 8px 12px 24px !important; }
-          .sg-trust-item { display: block !important; width: 100% !important; box-sizing: border-box !important; padding: 14px 0 !important; border-right:0 !important; border-bottom:1px solid #e6e9f2 !important; }
-          ${isPasswordChanged ? ".sg-trust-column { display:inline-block !important; vertical-align:top !important; width:33.333% !important; max-width:none !important; box-sizing:border-box !important; border-bottom:0 !important; } .sg-trust-column .sg-trust-icon { display:block !important; width:32px !important; padding:0 0 6px !important; } .sg-trust-column .sg-trust-icon + td { display:block !important; } .sg-card { table-layout:fixed !important; } .sg-body, .sg-footer { overflow-wrap:anywhere !important; word-break:break-word !important; }" : ""}
+          ${isPasswordChanged ? ".sg-card { table-layout:fixed !important; } .sg-body, .sg-footer { overflow-wrap:anywhere !important; word-break:break-word !important; }" : ""}
         }
       </style>
     </head>
@@ -778,9 +812,9 @@ function renderEmailTemplate({
                   ${greeting ? `<p style="margin:0 0 8px;font-size:18px;line-height:1.5;color:#0a1450;font-weight:800;">${escapeHtml(greeting)}</p>` : ""}
                   ${isAlert ? "" : `<p style="margin:0 0 12px;font-size:12px;line-height:1.45;color:#0a1450;">${bodyIntroHtml}</p>`}
                   ${renderOtpCodeBlock(isOtpTemplate ? payload.otp : null, payload.validityMinutes)}
-                  ${detailRows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eef0f4;">${detailRows}</table>` : ""}
+                  ${detailRows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${detailRows}</table>` : ""}
                   ${button}
-                  <div class="sg-trust">${renderTrustStrip({ responsive: isPasswordChanged })}</div>
+                  <div class="sg-trust">${renderTrustStrip()}</div>
                 </td>
               </tr>
               <tr>
@@ -789,7 +823,7 @@ function renderEmailTemplate({
                     This is an automated email from ${escapeHtml(brandName)}. Please do not reply to this email.
                     ${supportEmail ? ` For assistance, contact <a href="mailto:${escapeHtml(supportEmail)}" style="color:#1d4ed8;text-decoration:underline;">${escapeHtml(supportEmail)}</a>.` : ""}
                   </p>
-                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${escapeHtml(brandName)}. All rights reserved.</p>
+                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${renderBrandLink(brandName, recipientType)}. All rights reserved.</p>
                 </td>
               </tr>
             </table>

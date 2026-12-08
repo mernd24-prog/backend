@@ -1225,8 +1225,12 @@ renderHtml(document = {}) {
 
   getBuyerName(buyer = {}) {
     const profile = buyer.profile || {};
+    const billing = buyer.billingAddress || {};
+    const shipping = buyer.shippingAddress || {};
     const name = [profile.firstName, profile.lastName].filter(Boolean).join(" ");
-    return name || profile.displayName || buyer.email || "Customer";
+    return billing.fullName || billing.full_name || billing.name ||
+      name || profile.displayName || buyer.fullName || buyer.full_name || buyer.name ||
+      shipping.fullName || shipping.full_name || shipping.name || buyer.email || "Customer";
   }
 
   formatDate(value) {

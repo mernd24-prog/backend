@@ -1,4 +1,5 @@
 <%
+  const { renderTrustStrip, renderBrandLink } = require("../src/modules/notification/services/email-layout");
   const escapeHtml = (value = "") =>
     String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -66,7 +67,7 @@
                         <tr>
                           <td width="48" valign="middle" style="padding-right:8px;">
                             <% if (logoSrc) { %>
-                              <img src="<%= escapeHtml(logoSrc) %>" width="40" alt="<%= escapeHtml(brandName) %>" style="display:block;width:40px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;">
+                              <img src="<%= escapeHtml(logoSrc) %>" width="40" height="40" alt="SG" style="display:block;width:40px;height:40px;max-width:100%;border:0;outline:none;text-decoration:none;">
                             <% } else { %>
                               <span style="display:inline-block;width:28px;height:28px;border-radius:50%;background:#d9a327;color:#0a1450;font-size:12px;line-height:28px;text-align:center;font-weight:800;">&#9737;</span>
                             <% } %>
@@ -93,17 +94,13 @@
                 <% if (shoppingUrl) { %>
                 <p style="margin:14px 0;"><a href="<%= escapeHtml(shoppingUrl) %>" style="display:inline-block;background:#d9a327;color:#0a1450;padding:12px 22px;border-radius:6px;font-size:13px;font-weight:bold;text-decoration:none;">Start shopping</a></p>
                 <% } %>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;border-top:1px solid #e5e7eb;table-layout:fixed;"><tr>
-<% [["lock", "Secure & Trusted", "Updates from official systems."], ["shield", "Protection", "Review details in your account."], ["chat", "Need Help?", "Contact official support."]].forEach(function(item, index) { %>
-<td width="33%" valign="top" style="padding:14px 8px;<%= index ? 'border-left:1px solid #e5e7eb;' : '' %>"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td valign="top" style="padding-right:8px;"><img src="<%= customerBaseUrl %>/email-assets/icons/<%= item[0] %>.png" width="36" height="36" alt="" style="display:block;width:36px;height:36px;border:0;"></td><td valign="top"><div style="font-size:12px;line-height:1.4;font-weight:bold;color:#0a1450;"><%= item[1] %></div><div style="font-size:10px;line-height:1.4;color:#6b7280;margin-top:2px;"><%= item[2] %></div></td></tr></table></td>
-<% }); %>
-</tr></table>
+                <%- renderTrustStrip() %>
               </td>
             </tr>
             <tr>
               <td align="center" style="background:#ffffff;border-top:1px solid #e6e9f2;padding:8px 20px 12px;">
                 <p style="margin:0;font-size:11px;line-height:1.7;color:#8a91a7;">This is an automated account email from <%= escapeHtml(brandName) %>. Please do not reply to this email. For assistance, contact <a href="mailto:samglobalsupport@gmail.com" style="color:#1d4ed8;text-decoration:underline;">samglobalsupport@gmail.com</a>.</p>
-                <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&#128274; &copy; <%= currentYear %> <%= escapeHtml(brandName) %>. All rights reserved.</p>
+                <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&#128274; &copy; <%= currentYear %> <%- renderBrandLink(brandName, typeof recipientType !== "undefined" ? recipientType : "customer") %>. All rights reserved.</p>
               </td>
             </tr>
           </table>

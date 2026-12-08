@@ -56,7 +56,7 @@ const isAlertOrderEvent = (eventName = "") =>
 const renderHeaderIcon = (icon, isAlert = false) => `
   ${renderHeroArt(icon, { type: isAlert ? "alert" : undefined })}`;
 
-const { renderTrustStrip } = require("./email-layout");
+const { renderTrustStrip, renderBrandLink } = require("./email-layout");
 
 const hiddenPreheader = (text = "") => `
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;line-height:1px;font-size:1px;">
@@ -169,7 +169,12 @@ const orderItemsOf = (payload = {}) =>
       const name = productNameOf(item);
       if (!name) return null;
       const quantity = Number(item.quantity || 0);
-      const price = firstValue(item.lineTotal, item.line_total, item.total, item.price);
+      const unitPrice = firstValue(item.unitPrice, item.unit_price);
+      const price = firstValue(
+        item.lineTotal, item.line_total, item.itemAmount, item.item_amount, item.total, item.price,
+        unitPrice !== "" && unitPrice !== undefined && unitPrice !== null && quantity > 0
+          ? Number(unitPrice) * quantity : undefined,
+      );
       return {
         name,
         meta: [productVariantOf(item), productSkuOf(item) ? `SKU: ${productSkuOf(item)}` : ""].filter(Boolean).join(" | "),
@@ -186,10 +191,10 @@ const orderSummaryRowsOf = (payload = {}, recipientType = "customer") => compact
   row("Subtotal", moneyOf(payload, "subtotalAmount", "subtotal_amount", "subtotal")),
   row("Discount", moneyOf(payload, "discountAmount", "discount_amount")),
   row("Shipping", moneyOf(payload, "shippingFeeAmount", "shipping_fee_amount", "deliveryChargeAmount")),
-  ...(["customer", "buyer"].includes(recipientType) ? [
-    row("Platform fee", moneyOf(payload, "customerPlatformFeeAmount", "customer_platform_fee_amount", "customerPlatformFee")),
-    Number(firstValue(payload.customerPlatformFeeTaxAmount, payload.customerPlatformFeeGST, 0)) > 0
-      ? row("Platform fee tax", moneyOf(payload, "customerPlatformFeeTaxAmount", "customerPlatformFeeGST")) : null,
+  ...(["customer", "buyer", "seller"].includes(recipientType) ? [
+    row(recipientType === "seller" ? "Customer platform fee" : "Platform fee", moneyOf(payload, "customerPlatformFeeAmount", "customer_platform_fee_amount", "customerPlatformFee")),
+    Number(firstValue(payload.customerPlatformFeeTaxAmount, payload.customer_platform_fee_tax_amount, payload.customerPlatformFeeGST, 0)) > 0
+      ? row(recipientType === "seller" ? "Customer platform fee tax" : "Platform fee tax", moneyOf(payload, "customerPlatformFeeTaxAmount", "customer_platform_fee_tax_amount", "customerPlatformFeeGST")) : null,
   ] : []),
   ...(recipientType === "seller" ? [
     row("Seller commission", moneyOf(payload, "sellerCommissionAmount", "sellerPlatformFeeAmount")),
@@ -197,7 +202,7 @@ const orderSummaryRowsOf = (payload = {}, recipientType = "customer") => compact
     row("Net receivable", moneyOf(payload, "sellerPayoutAmount", "sellerReceivable")),
   ] : []),
   isCodOrder(payload) ? row("COD charge", moneyOf(payload, "codChargeAmount", "cod_charge_amount")) : null,
-  row("Total", moneyOf(payload, "payableAmount", "payable_amount", "totalAmount", "total_amount", "amount")),
+  row(recipientType === "seller" ? "Customer payable total" : "Total", moneyOf(payload, "payableAmount", "payable_amount", "totalAmount", "total_amount", "amount")),
   row("Payment method", humanize(firstValue(payload.paymentProvider, payload.payment_provider))),
   row("Payment status", codPaymentOutstanding(payload) ? "Due on delivery" : humanize(firstValue(payload.paymentStatus, payload.payment_status))),
   codPaymentOutstanding(payload) ? row("Amount due on delivery", moneyOf(payload, "payableAmount", "payable_amount", "totalAmount", "total_amount")) : null,
@@ -230,7 +235,7 @@ const resolveOrderEmailCopy = ({ eventName, subject, message, payload = {}, reci
   if (isCodOrder(payload) && eventName === DOMAIN_EVENTS.ORDER_STATUS_UPDATED_V1 &&
     String(payload.status || payload.orderStatus) === ORDER_STATUS.CONFIRMED) {
     return {
-      title: recipientType === "seller" ? "New COD order received" : "COD order confirmed",
+      title: recipientType === "seller" ? "New COD order received" : "Order Confirmed",
       intro: recipientType === "seller"
         ? `Cash-on-delivery order ${orderRef} is confirmed. Payment is due on delivery.`
         : `Your cash-on-delivery order ${orderRef} is confirmed. Pay the amount shown as due when delivery is completed.`,
@@ -269,13 +274,23 @@ const resolveOrderEmailCopy = ({ eventName, subject, message, payload = {}, reci
         intro: `Order ${orderRef}${productText} has been created.`,
       };
     }
+    const confirmed = String(payload.status || payload.orderStatus || "").toLowerCase() === ORDER_STATUS.CONFIRMED ||
+      ["captured", "paid", "completed"].includes(String(payload.paymentStatus || payload.payment_status || "").toLowerCase());
     return {
-      title: payload.status === ORDER_STATUS.CONFIRMED ? "Order Confirmed" : "Order Received",
-      intro: `Your order ${orderRef}${productText} has been received. We are reviewing the details and will share further updates by email.`,
+      title: confirmed ? "Order Confirmed" : "Order Placed",
+      intro: confirmed
+        ? `Your order ${orderRef}${productText} has been confirmed. We will notify you when it moves to the next stage.`
+        : `Your order ${orderRef}${productText} has been placed. Complete payment to confirm your order.`,
     };
   }
 
   if (eventName === DOMAIN_EVENTS.ORDER_CANCELLED_V1) {
+    if (recipientType === "seller") {
+      return {
+        title: "Order Cancelled",
+        intro: `Order ${orderRef}${productText} was cancelled. Stop processing the affected items and review the cancellation and inventory details in your seller panel.`,
+      };
+    }
     return {
       title: payload.scope === "partial" ? "Order items cancelled" : "Order cancelled",
       intro: `The affected items in order ${orderRef} were cancelled. Check the refund section for any amount due and its current status.`,
@@ -323,14 +338,14 @@ const renderSectionTitle = (title) => `
 
 const renderKeyValueRows = (rows = []) => {
   const html = compactRows(rows)
-    .map((item) => `
+    .map((item, index, items) => `
       <tr>
-        <td style="padding:5px 8px 5px 0;color:#667085;font-size:11px;line-height:1.4;border-bottom:1px solid #eef0f4;vertical-align:top;">${escapeHtml(item.label)}</td>
-        <td style="padding:5px 0 5px 8px;color:#111827;font-size:11px;font-weight:700;line-height:1.4;text-align:right;border-bottom:1px solid #eef0f4;vertical-align:top;word-break:break-word;">${escapeHtml(item.value)}</td>
+        <td style="padding:5px 8px 5px 0;color:#667085;font-size:11px;line-height:1.4;border-bottom:${index < items.length - 1 ? "1px solid #eef0f4" : "0"};vertical-align:top;">${escapeHtml(item.label)}</td>
+        <td style="padding:5px 0 5px 8px;color:#111827;font-size:11px;font-weight:700;line-height:1.4;text-align:right;border-bottom:${index < items.length - 1 ? "1px solid #eef0f4" : "0"};vertical-align:top;word-break:break-word;">${escapeHtml(item.value)}</td>
       </tr>`)
     .join("");
   if (!html) return "";
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eef0f4;">${html}</table>`;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${html}</table>`;
 };
 
 const renderProductsTable = (items = []) => {
@@ -443,7 +458,7 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
     moneyOf(payload, "payableAmount", "payable_amount", "totalAmount", "total_amount", "amount"),
   ].filter(Boolean).join(" - ");
   const logoBlock = logoUrl
-    ? `<img src="${escapeHtml(logoUrl)}" width="40" alt="${escapeHtml(brandName)}" style="display:block;width:40px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;">`
+    ? `<img src="${escapeHtml(logoUrl)}" width="40" height="40" alt="SG" style="display:block;width:40px;height:40px;max-width:100%;border:0;outline:none;text-decoration:none;">`
     : `<span style="display:inline-block;width:28px;height:28px;border-radius:7px;background:#d9a327;color:#0a1450;font-size:12px;line-height:28px;text-align:center;font-weight:800;">SG</span>`;
 
   const html = `<!doctype html>
@@ -464,7 +479,6 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
           .sg-hero-icon { width: 148px !important; }
           .sg-hero-art { width: 148px !important; max-width:148px !important; }
           .sg-trust-list { width: 100% !important; }
-          .sg-trust-column { display:block !important; width:100% !important; max-width:100% !important; border-bottom:1px solid #e6e9f2 !important; }
           .sg-card { table-layout:fixed !important; }
           .sg-body, .sg-footer { overflow-wrap:anywhere !important; }
         }
@@ -513,7 +527,7 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
                       ? `<p style="margin:28px 0 0;"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;background:#d9a327;color:#0a1450;text-decoration:none;border-radius:999px;padding:13px 26px;font-weight:800;font-size:12px;">${escapeHtml(ctaText)}</a></p>`
                       : ""
                   }
-                  <div class="sg-trust">${renderTrustStrip({ responsive: true })}</div>
+                  <div class="sg-trust">${renderTrustStrip()}</div>
                 </td>
               </tr>
               <tr>
@@ -522,7 +536,7 @@ function buildOrderEmailTemplate({ subject, message, payload = {}, recipientType
                     This is an automated transactional email from ${escapeHtml(brandName)}. Please do not reply to this email.
                     ${supportEmail ? ` For assistance, contact <a href="mailto:${escapeHtml(supportEmail)}" style="color:#1d4ed8;text-decoration:underline;">${escapeHtml(supportEmail)}</a>.` : " Please contact customer support if you need assistance."}
                   </p>
-                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${escapeHtml(brandName)}. All rights reserved.</p>
+                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${renderBrandLink(brandName, recipientType)}. All rights reserved.</p>
                 </td>
               </tr>
             </table>

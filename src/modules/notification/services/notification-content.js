@@ -47,6 +47,12 @@ function resolveNotificationContent(eventName, payload = {}, recipientType = "bu
   if (!entry) return null;
   let title = entry.title;
   let message = entry.message;
+  // Payment capture is a seller-facing payment signal. Customers should see
+  // an order confirmation message instead of internal payment terminology.
+  if ((eventName === "order.paid.v1" || id === "N030") && recipientType !== "seller" && recipientType !== "admin") {
+    title = "Order Confirmed";
+    message = "Your order has been confirmed and is being prepared. View the order for details.";
+  }
   if (eventName === "kyc.status_updated.v1") {
     title = status === "rejected" ? "Verification not approved" : "Verification approved";
     message = status === "rejected" ? "Verification was not approved. Review the decision and requested corrections in your account." : "Verification was approved. Review the current account status for the next permitted step.";
@@ -66,6 +72,11 @@ function resolveNotificationContent(eventName, payload = {}, recipientType = "bu
   if (id === "N047" && recipientType === "seller") {
     message = "A cancellation request was received for your order items. Review the request in the seller panel. The order is not confirmed cancelled until the request is approved and processed.";
   }
+  if (id === "N043") {
+    const orderRef = payload.orderNumber || payload.orderId || "your order";
+    const tracking = payload.trackingNumber || payload.tracking_number;
+    message = `Order ${orderRef} has been delivered. Review the delivered items${tracking ? ` and tracking number ${tracking}` : ""}. Contact support if there is a problem.`;
+  }
   return { useCaseId: id, templateKey: entry.key, subject: title, title, message, ctaText: entry.ctaText };
 }
 
@@ -76,7 +87,7 @@ const specs = {
   returns: [["Return", "returnNumber", "reference"], ["Order", "orderNumber", "reference"], ["Return status", "status", "text"], ["Decision reason", "reason", "text"]],
   refund: [["Order", "orderNumber", "reference"], ["Return", "returnNumber", "reference"], ["Refund status", "refundStatus", "text"], ["Refund amount", "refundAmount", "money"], ["Total refunded to date", "refundTotalAmount", "money"], ["Approved refund", "approvedRefundAmount", "money"], ["Refund destination", "refundMethod", "text"], ["Refund reference", "refundReference", "reference"]],
   payout: [["Payout", "payoutNumber", "reference"], ["Payout status", "status", "text"], ["Payout amount", "payoutAmount", "money"], ["Transfer reference", "utr", "reference"], ["Reason", "reason", "text"]],
-  support: [["Ticket", "queryNumber", "reference"], ["Ticket status", "status", "text"], ["Category", "category", "text"]],
+  support: [["Ticket", "queryNumber", "reference"], ["Ticket status", "status", "text"], ["Category", "category", "text"], ["Subject", "subject", "text"], ["Admin message", "adminMessage", "text"]],
   product: [["Product", "productName", "text"], ["SKU", "sku", "text"], ["Status", "status", "text"], ["Reason", "reason", "text"]],
   account: [["Action", "purpose", "text"], ["Account status", "status", "text"], ["Reason", "reason", "text"]],
   referral: [["Order", "orderNumber", "reference"], ["Reward status", "status", "text"], ["Referral coins", "coinAmount", "coins"], ["Reason", "reason", "text"]],
