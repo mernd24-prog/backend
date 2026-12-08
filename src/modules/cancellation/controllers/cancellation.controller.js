@@ -18,6 +18,11 @@ class CancellationController {
     res.json(okResponse(result, "Cancellation fetched successfully"));
   };
 
+  syncRefund = async (req, res) => {
+    const result = await this.cancellationService.syncRefund(req.params.cancellationId, getCurrentUser(req));
+    res.json(okResponse(result, "Refund status checked with Razorpay"));
+  };
+
   retry = async (req, res) => {
     const actor = getCurrentUser(req);
     const result = await this.cancellationService.retry(req.params.cancellationId, actor);

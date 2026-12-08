@@ -1238,6 +1238,18 @@ class CancellationService {
     return this.processCancellation(cancellationId, actor);
   }
 
+  async syncRefund(cancellationId, actor = {}) {
+    if (!this.isAdmin(actor)) throw new AppError("Only admin users can sync cancellation refunds", 403);
+    const cancellation = await this.get(cancellationId, actor);
+    if (!cancellation.provider_refund_id) throw new AppError("No provider refund reference is available. Review the original payment in Razorpay.", 409);
+    const refund = await this.razorpayProvider.fetchRefund(cancellation.provider_refund_id);
+    const status = refund.status === "completed" ? "processed" : refund.status;
+    return this.handleProviderRefundWebhook({
+      ...(refund.metadata || {}), id: cancellation.provider_refund_id, status,
+      notes: { cancellationId }, error_description: refund.failureReason || null,
+    }, `refund.${status}`, actor);
+  }
+
   async reconcileProviderRefunds({ limit = 100 } = {}) {
     const rows = await this.cancellationRepository.findProviderRefundsForReconciliation({ limit });
     const result = { scanned: rows.length, completed: 0, pending: 0, failed: 0, errors: [] };
@@ -1299,6 +1311,7 @@ class CancellationService {
 
     cancellation = await this.cancellationRepository.update(cancellation.id, {
       refundStatus: eventType === "refund.processed" || entity.status === "processed" ? "completed" : "provider_pending",
+      ...(cancellation.status !== "processing" && eventType !== "refund.processed" && entity.status !== "processed" ? { status: "refund_pending" } : {}),
       providerRefundId: entity.id,
       metadata: { providerRefundWebhook: entity },
     });

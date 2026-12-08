@@ -45,6 +45,12 @@ class RazorpayXPayoutProvider {
               errorDescription: parsed.error?.description || parsed.message || null,
               field: parsed.error?.field || null,
             }, "RazorpayX API request failed");
+            if (res.statusCode === 401) {
+              return reject(new AppError(
+                "RazorpayX authentication failed. Ask the platform admin to configure a matching RazorpayX API key ID and secret, then restart the backend.",
+                502, { provider: "razorpayx", providerStatusCode: 401 }, "RAZORPAYX_AUTHENTICATION_FAILED",
+              ));
+            }
             return reject(new AppError(parsed.error?.description || parsed.message || "RazorpayX payout request failed", res.statusCode));
           }
           logger.warn({
@@ -166,7 +172,22 @@ class RazorpayXPayoutProvider {
     return this.request(`/v1/fund_accounts/validations/${encodeURIComponent(validationId)}`, "GET");
   }
 
-  async createPayout({ fundAccountId, amount, currency = "INR", referenceId, narration, notes = {}, idempotencyKey }) {
+  buildPayoutRequest({ fundAccountId, amount, currency = "INR", referenceId, narration, notes = {} }) {
+    return {
+      account_number: env.razorpayX.accountNumber,
+      fund_account_id: fundAccountId,
+      amount: Math.round(Number(amount) * 100),
+      currency,
+      mode: "IMPS",
+      purpose: "payout",
+      queue_if_low_balance: true,
+      reference_id: referenceId,
+      narration: String(narration || "Seller payout").slice(0, 30),
+      notes,
+    };
+  }
+
+  async createPayout({ fundAccountId, amount, currency = "INR", referenceId, narration, notes = {}, idempotencyKey, providerBody }) {
     this.assertModeMatchesKey();
     if (!fundAccountId) throw new AppError("RazorpayX fund account is required", 400);
     if (Number(amount || 0) <= 0) throw new AppError("Payout amount must be greater than zero", 400);
@@ -189,18 +210,9 @@ class RazorpayXPayoutProvider {
       mode: "IMPS",
       accountNumberConfigured: Boolean(env.razorpayX.accountNumber),
     }, "Creating RazorpayX payout");
-    return this.request("/v1/payouts", "POST", {
-      account_number: env.razorpayX.accountNumber,
-      fund_account_id: fundAccountId,
-      amount: Math.round(Number(amount) * 100),
-      currency,
-      mode: "IMPS",
-      purpose: "payout",
-      queue_if_low_balance: true,
-      reference_id: referenceId,
-      narration: String(narration || "Seller payout").slice(0, 30),
-      notes,
-    }, idempotencyKey ? { "X-Payout-Idempotency": idempotencyKey } : {});
+    return this.request("/v1/payouts", "POST", providerBody || this.buildPayoutRequest({
+      fundAccountId, amount, currency, referenceId, narration, notes,
+    }), { "X-Payout-Idempotency": idempotencyKey });
   }
 
   async fetchPayout(payoutId) {

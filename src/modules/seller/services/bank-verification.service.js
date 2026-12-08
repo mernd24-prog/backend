@@ -65,6 +65,26 @@ class BankVerificationService {
     return record;
   }
 
+  async assertPayoutVerified(organization) {
+    if (this.config.mode === "test") {
+      if (!this.staticMode || !this.config.enabled || this.config.mock || this.config.live ||
+        !String(this.config.keyId || "").startsWith("rzp_test_")) {
+        throw new AppError("Test payouts require static bank verification and RazorpayX test credentials.", 409);
+      }
+      const record = await this.repository.find(organization.id, verificationFingerprint(organization), "static");
+      if (record?.status !== "verified" || record.stage !== "static_verified" ||
+        !record.contact_id || !record.fund_account_id ||
+        record.contact_id.includes("_mock_") || record.fund_account_id.includes("_mock_")) {
+        throw new AppError("Verify the current bank account again with RazorpayX test credentials to create a test beneficiary before starting test payouts.", 409);
+      }
+      return record;
+    }
+    if (organization.metadata?.bankVerification?.mode === "static") {
+      throw new AppError("Complete live bank verification and admin approval before starting bank payouts.", 409);
+    }
+    return this.assertVerified(organization);
+  }
+
   async submitManual(payload, actor) {
     const context = await this.context(actor, payload.organizationId);
     const proof = context.organization.documents?.bankProofUrl;
@@ -224,12 +244,51 @@ class BankVerificationService {
         }
         let record = await this.repository.find(current.organization.id, current.fingerprint, "static");
         if (!record) record = await this.repository.create(current.sellerId, current.organization.id, current.fingerprint, "static");
-        if (record.status !== "verified") {
-          record = await this.repository.update(record.id, {
-            status: "verified", stage: "static_verified", verified_at: new Date(),
-            message: "Bank details accepted in static test mode.",
-          });
+        // Static verification may register real TEST beneficiaries, but must
+        // never create a live beneficiary or claim live validation evidence.
+        if (this.config.enabled && !this.config.mock && this.config.mode === "test" &&
+          String(this.config.keyId || "").startsWith("rzp_test_")) {
+          if (String(record.stage || "").endsWith("_submitting")) {
+            throw new AppError("Test beneficiary creation needs reconciliation. Check the existing Contact/Fund Account in RazorpayX before retrying.", 409);
+          }
+          try {
+            if (!record.contact_id) {
+              record = await this.repository.update(record.id, { status: "pending", stage: "contact_submitting", verified_at: null });
+              const contact = await this.provider.createContact({
+                name: current.organization.legalBusinessName || current.bank.accountHolderName,
+                email: current.organization.supportEmail || undefined,
+                contact: current.organization.supportPhone || undefined,
+                referenceId: current.organization.id,
+              });
+              if (!contact.id || contact.mock) throw new AppError("Test Contact creation was not confirmed.", 502);
+              record = await this.repository.update(record.id, { contact_id: contact.id, stage: "contact_created" });
+            }
+            if (!record.fund_account_id) {
+              record = await this.repository.update(record.id, { status: "pending", stage: "fund_account_submitting", verified_at: null });
+              const fund = await this.provider.createFundAccount({ contactId: record.contact_id,
+                accountHolderName: current.bank.accountHolderName,
+                accountNumber: current.bank.accountNumber, ifsc: current.bank.ifscCode });
+              if (!fund.id || fund.mock) throw new AppError("Test Fund Account creation was not confirmed.", 502);
+              record = await this.repository.update(record.id, { fund_account_id: fund.id, stage: "fund_account_created" });
+            }
+          } catch (error) {
+            const rejected = error.code === "RAZORPAYX_AUTHENTICATION_FAILED" || [400, 401, 403, 404, 422, 429].includes(error.statusCode);
+            record = await this.repository.update(record.id, {
+              status: rejected ? "failed" : "review_required", verified_at: null,
+              ...(rejected ? { stage: "rejected" } : {}),
+              message: rejected ? "RazorpayX rejected test beneficiary creation. Check bank details and test credentials."
+                : "Test beneficiary creation outcome is uncertain. Reconcile the existing RazorpayX record before retrying.",
+            });
+            await this.repository.publishResult(record);
+            throw error;
+          }
         }
+        record = await this.repository.update(record.id, {
+          status: "verified", stage: "static_verified", verified_at: new Date(),
+          message: record.fund_account_id
+            ? "RazorpayX test beneficiary created. Bank verification is simulated; live payouts remain blocked."
+            : "Bank details accepted in static test mode.",
+        });
         await this.repository.publishResult(record);
         return publicVerification(record);
       }
@@ -279,7 +338,7 @@ class BankVerificationService {
           status: result.status, message: result.message, beneficiary_name: result.beneficiaryName || null,
           verified_at: result.status === "verified" ? new Date() : null });
       } catch (error) {
-        const definiteRejection = [400, 401, 403, 404, 422, 429].includes(error.statusCode);
+        const definiteRejection = error.code === "RAZORPAYX_AUTHENTICATION_FAILED" || [400, 401, 403, 404, 422, 429].includes(error.statusCode);
         record = await this.repository.update(record.id, { status: definiteRejection ? "failed" : "review_required",
           stage: definiteRejection ? "rejected" : record.stage,
           message: definiteRejection ? "Verification could not be submitted. Check your bank details or contact support."

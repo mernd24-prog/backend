@@ -49,4 +49,6 @@ cancellationRoutes.post(
   catchErrors(cancellationController.completeManualRefund),
 );
 
+cancellationRoutes.post("/:cancellationId/sync-refund", authenticate, allowPermissions("cancellations:update"), checkInput(retryCancellationSchema), catchErrors(cancellationController.syncRefund));
+
 module.exports = { cancellationRoutes };

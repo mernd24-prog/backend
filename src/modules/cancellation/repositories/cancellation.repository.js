@@ -62,7 +62,7 @@ class CancellationRepository {
   async findProviderRefundsForReconciliation({ limit = 100 } = {}) {
     return knex("order_cancellations")
       .where("payment_provider", "razorpay")
-      .where((builder) => builder.where((query) => query.whereNotNull("provider_refund_id").whereIn("refund_status", ["provider_pending", "pending", "failed"]))
+      .where((builder) => builder.where((query) => query.whereNotNull("provider_refund_id").whereIn("refund_status", ["provider_pending", "pending", "failed", "manual_review"]))
         .orWhere((query) => query.whereNull("provider_refund_id").whereIn("refund_status", ["manual_review", "failed"])
           .whereRaw("metadata->>'providerRefundIdempotent' = 'true'").whereRaw("metadata->>'refundSubmissionUncertain' = 'true'")))
       .orderBy("updated_at", "asc")

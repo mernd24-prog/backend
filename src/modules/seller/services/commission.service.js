@@ -473,12 +473,9 @@ class SellerCommissionService {
     if (!["approved", "active"].includes(organization.approvalStatus) || organization.kycStatus !== "verified" || organization.goLiveStatus !== "live") {
       throw new AppError("The seller business must be approved and live before a new bank payout can start", 409);
     }
-    if (organization.metadata?.bankVerification?.mode === "static") {
-      throw new AppError("Complete live bank verification and admin approval before starting bank payouts.", 409);
-    }
-    const record = await verification.assertVerified(organization);
+    const record = await verification.assertPayoutVerified(organization);
     return { contactId: record.contact_id, fundAccountId: record.fund_account_id,
-      validation: { id: record.validation_id, status: "completed", verifiedAt: record.verified_at }, reused: true };
+      validation: { id: record.validation_id || null, status: record.mode === "static" ? "simulated" : "completed", verifiedAt: record.verified_at }, reused: true };
   }
 
   async initiateRazorpayXPayout(payoutId, options = {}) {
@@ -566,6 +563,9 @@ class SellerCommissionService {
       currency: payout.currency || "INR", referenceId: payout.id, narration: "Seller payout",
       notes: { sellerPayoutId: payout.id, sellerId: String(payout.seller_id) }, idempotencyKey,
     };
+    // Persist the exact provider payload before sending. Rebuilding it on retry
+    // could change account_number after a configuration change.
+    if (!request.providerBody) request.providerBody = this.razorpayXProvider.buildPayoutRequest(request);
     latestMetadata.razorpayX = { ...(latestMetadata.razorpayX || {}), idempotencyKey, request,
       contactId: fundAccountContext.contactId, fundAccountId: fundAccountContext.fundAccountId,
       fundAccountValidation: fundAccountContext.validation, status: "submitting", mode: env.razorpayX.mode,
@@ -580,6 +580,10 @@ class SellerCommissionService {
     try {
       providerPayout = await this.razorpayXProvider.createPayout(request);
     } catch (error) {
+      const idempotencyConflict = /different request body.*same idempotency/i.test(error.message || "");
+      if (idempotencyConflict) {
+        error = new AppError("RazorpayX has a different request saved for this payout's idempotency key. Reconcile the original transfer in RazorpayX before retrying; do not create a new key or payout.", 409);
+      }
       await knex("seller_payouts")
         .where("id", payoutId)
         .update({
