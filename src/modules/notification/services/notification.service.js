@@ -141,6 +141,14 @@ class NotificationService {
         const userId = event.payload.buyerId || event.payload.userId;
         const customerRecipientType = event.payload.recipientType === "seller" ? "seller" : "buyer";
         const customerPayload = this.withViewMetadata(event.payload, customerRecipientType);
+        let suppressCustomerOrderCreated = false;
+        if (eventName === DOMAIN_EVENTS.ORDER_CREATED_V1 && customerRecipientType === "buyer") {
+          const provider = String(event.payload.paymentProvider || event.payload.payment_provider || "").toLowerCase();
+          const isCod = ["cod", "cash_on_delivery"].includes(provider);
+          const confirmed = String(event.payload.status || event.payload.orderStatus || "").toLowerCase() === ORDER_STATUS.CONFIRMED ||
+            ["captured", "paid", "completed"].includes(String(event.payload.paymentStatus || event.payload.payment_status || "").toLowerCase());
+          suppressCustomerOrderCreated = !isCod || !confirmed;
+        }
         const hasCustomerEmail = Boolean(
           customerPayload.recipientEmail ||
             customerPayload.recipient_email ||
@@ -150,7 +158,7 @@ class NotificationService {
             customerPayload.buyer_email ||
             customerPayload.email,
         );
-        if (userId) {
+        if (userId && !suppressCustomerOrderCreated) {
           await this.createNotification({
             userId,
             channel: "in_app",
@@ -167,7 +175,7 @@ class NotificationService {
           });
         }
 
-        if ((userId || hasCustomerEmail) && this.shouldQueueEmail(eventName, customerRecipientType, event.payload)) {
+        if (!suppressCustomerOrderCreated && (userId || hasCustomerEmail) && this.shouldQueueEmail(eventName, customerRecipientType, event.payload)) {
           await this.queueEmailForUser(userId, {
             subject: notificationSubject,
             message: templateBuilder(event.payload),
@@ -178,7 +186,7 @@ class NotificationService {
           });
         }
 
-        if (userId) {
+        if (userId && !suppressCustomerOrderCreated) {
           await this.queueCommerceSmsForUser(userId, eventName, event.id, customerPayload);
         }
 
@@ -446,7 +454,7 @@ class NotificationService {
       phone: payload.phone || seller.phone,
       sellerPhone: payload.sellerPhone || seller.phone,
       legalBusinessName: payload.legalBusinessName || organization?.legalBusinessName || sellerProfile.legalBusinessName || sellerProfile.businessName,
-      storeDisplayName: payload.storeDisplayName || sellerProfile.displayName || sellerProfile.storeDisplayName,
+      storeDisplayName: payload.storeDisplayName || organization?.storeDisplayName || sellerProfile.displayName || sellerProfile.storeDisplayName,
       businessType: payload.businessType || sellerProfile.businessType,
       gstin: payload.gstin || sellerProfile.gstNumber,
       pan: payload.pan || sellerProfile.panNumber,
@@ -693,11 +701,19 @@ class NotificationService {
       }
       const admins = await this.findAdminRecipients();
       const action = event.payload.action === "updated" ? "updated" : "added";
+      const seller = await this.enrichSellerPayload({ sellerId: event.payload.sellerId });
+      const sellerDetails = {
+        sellerName: seller.sellerName,
+        sellerEmail: seller.sellerEmail,
+        sellerPhone: seller.sellerPhone,
+        legalBusinessName: seller.legalBusinessName,
+        storeDisplayName: seller.storeDisplayName,
+      };
       const subject = action === "updated" ? "Seller Product Updated — Review Required" : "New Seller Product — Approval Required";
       const message = `A seller ${action} ${event.payload.productName || "a product"}. Please review the product details.`;
       await Promise.all(admins.map(async (admin) => {
         const adminId = String(admin._id || admin.id);
-        const payload = { ...event.payload, eventName: event.eventName, eventId: event.id,
+        const payload = { ...event.payload, ...sellerDetails, eventName: event.eventName, eventId: event.id,
           recipientType: "admin", targetType: "product", templateKey: "product_submitted_admin" };
         await this.createNotification({ userId: adminId, channel: "in_app", subject, template: message,
           payload, status: "queued", idempotencyKey: `${event.eventName}:${event.id}:${adminId}:admin:in_app` });
@@ -947,10 +963,16 @@ class NotificationService {
     }
 
     if (eventName === DOMAIN_EVENTS.ORDER_CREATED_V1) {
-      return isSellerRecipient ? !this.isOnlinePaymentProvider(payload) : true;
+      if (isSellerRecipient) return !this.isOnlinePaymentProvider(payload);
+      if (isBuyerRecipient) {
+        return String(payload.status || payload.orderStatus || "").toLowerCase() === ORDER_STATUS.CONFIRMED ||
+          ["captured", "paid", "completed"].includes(String(payload.paymentStatus || payload.payment_status || "").toLowerCase());
+      }
+      return true;
     }
 
     if (isSellerRecipient) {
+      if ([DOMAIN_EVENTS.SUPPORT_STATUS_UPDATED_V1, DOMAIN_EVENTS.SUPPORT_REPLY_CREATED_V1].includes(eventName)) return true;
       if ([DOMAIN_EVENTS.DEAL_APPROVED_V1, DOMAIN_EVENTS.DEAL_REJECTED_V1, DOMAIN_EVENTS.KYC_STATUS_UPDATED_V1,
         DOMAIN_EVENTS.RETURN_APPROVED_V1, DOMAIN_EVENTS.RETURN_REJECTED_V1, DOMAIN_EVENTS.REFUND_FAILED_V1,
         DOMAIN_EVENTS.WARRANTY_REGISTERED_V1, DOMAIN_EVENTS.WARRANTY_CLAIMED_V1, DOMAIN_EVENTS.WARRANTY_CLAIM_STATUS_UPDATED_V1].includes(eventName)) return true;

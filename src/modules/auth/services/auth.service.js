@@ -256,7 +256,7 @@ class AuthService {
     if (!to) return null;
     const template = renderEmailTemplate({
       templateKey: "auth_password_changed",
-      recipientType: "customer",
+      recipientType: user?.role || "customer",
       payload: {
         email: to,
         firstName: user?.profile?.firstName,
@@ -281,12 +281,13 @@ class AuthService {
     return delivery;
   }
 
-  async sendOtpEmail({ email, existingUser = null, firstName = "", otp, purpose, diagnosticId }) {
+  async sendOtpEmail({ email, existingUser = null, firstName = "", otp, purpose, diagnosticId, recipientType = "customer" }) {
     const isPasswordReset = ["forgot_password", "influencer_forgot_password"].includes(purpose);
     const passwordResetHeading = isPasswordReset && this.isSellerRole(existingUser?.role)
       ? "Reset Password OTP - Seller"
       : "Reset your password";
     const html = otpEmailTemplate({
+      recipientType: existingUser?.role || recipientType,
       firstName: firstName || existingUser?.profile?.firstName || "there",
       otp,
       purpose: this.getOtpPurposeLabel(purpose),
@@ -2167,6 +2168,11 @@ class AuthService {
       role === ROLES.SELLER &&
       Boolean(mobileNumber) &&
       selectedOtpChannel === "whatsapp";
+    const useSellerRegistrationBoth =
+      purpose === "registration" &&
+      role === ROLES.SELLER &&
+      Boolean(mobileNumber) &&
+      selectedOtpChannel === "both";
     const useSmsOtp = selectedOtpChannel === "sms" && Boolean(mobileNumber);
     const isStaticOtp = env.auth.otpMode === "static";
     const otp = isStaticOtp ? env.auth.staticOtp : createOtp();
@@ -2217,6 +2223,7 @@ class AuthService {
     try {
       if (isStaticOtp && selectedOtpChannel === "email") {
         delivery = await this.sendOtpEmail({
+          recipientType: existingUser?.role || payload.role || recoveryPortal,
           diagnosticId,
           email,
           existingUser,
@@ -2227,6 +2234,32 @@ class AuthService {
         deliveryMode = "static_email";
       } else if (isStaticOtp) {
         delivery = { testMode: true };
+      } else if (useSellerRegistrationBoth) {
+        const [smsResult, emailResult] = await Promise.allSettled([
+          sendSmsOtp({
+            mobile: mobileNumber,
+            otp,
+            purpose,
+            template: smsTemplateKey,
+            validityMinutes: 10,
+          }),
+          this.sendOtpEmail({
+            recipientType: existingUser?.role || payload.role || recoveryPortal,
+            diagnosticId,
+            email,
+            existingUser,
+            firstName: payload.profile?.firstName || payload.firstName,
+            otp,
+            purpose,
+          }),
+        ]);
+        const smsOk = smsResult.status === "fulfilled" && !smsResult.value?.skipped;
+        const emailOk = emailResult.status === "fulfilled";
+        if (!smsOk && !emailOk) {
+          throw smsResult.reason || emailResult.reason || new AppError("Unable to deliver OTP.", 503);
+        }
+        delivery = emailOk ? emailResult.value : smsResult.value;
+        deliveryMode = smsOk && emailOk ? "third_party_sms_and_email" : smsOk ? "third_party_sms" : "fallback_email";
       } else if (useSellerRegistrationWhatsapp) {
         logger.info(
           {
@@ -2253,6 +2286,7 @@ class AuthService {
             "Seller registration WhatsApp OTP failed; falling back to email",
           );
           delivery = await this.sendOtpEmail({
+          recipientType: existingUser?.role || payload.role || recoveryPortal,
             diagnosticId,
             email,
             existingUser,
@@ -2298,6 +2332,7 @@ class AuthService {
             throw new AppError("Unable to send OTP by SMS. Please try again later.", 503);
           }
           delivery = await this.sendOtpEmail({
+          recipientType: existingUser?.role || payload.role || recoveryPortal,
             diagnosticId,
             email,
             existingUser,
@@ -2317,6 +2352,7 @@ class AuthService {
         );
 
         delivery = await this.sendOtpEmail({
+          recipientType: existingUser?.role || payload.role || recoveryPortal,
           diagnosticId,
           email,
           existingUser,
@@ -2363,6 +2399,8 @@ class AuthService {
         ? "Testing mode: use the configured test OTP to verify your account."
         : deliveryMode === "fallback_email"
           ? "OTP sent to your email address."
+          : deliveryMode === "third_party_sms_and_email"
+            ? "OTP sent to your mobile number and email address."
           : deliveryMode === "third_party_whatsapp"
             ? "OTP sent successfully on WhatsApp"
             : deliveryMode === "third_party_sms" || deliveryMode === "static_sms"

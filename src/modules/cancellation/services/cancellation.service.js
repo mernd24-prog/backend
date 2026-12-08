@@ -1424,6 +1424,7 @@ class CancellationService {
       productName: item.productTitle || item.product_title,
       variantSku: item.variantSku || item.variant_sku,
       quantity: item.quantity,
+      lineTotal: item.itemAmount ?? item.item_amount ?? item.lineTotal ?? item.line_total,
     }));
     const sellerIds = [...new Set(items.map(item => String(item.sellerId || "")).filter(id => id && id !== "platform"))];
     await eventPublisher.publish(makeEvent(

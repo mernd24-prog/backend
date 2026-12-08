@@ -9,6 +9,24 @@ async function deliverNotificationEmail(data, dependencies) {
     await update({ status: "delivery_unknown", failureReason: "Previous send interrupted; verify provider logs before resending" });
     return { skipped: true, reason: "delivery_unknown" };
   }
+  // Also check queued jobs: these can predate the enqueue-time policy change.
+  const recipientType = data.recipientType || data.payload?.recipientType || "customer";
+  const payload = data.payload || {};
+  const confirmed = String(payload.status || payload.orderStatus || "").toLowerCase() === "confirmed" ||
+    ["captured", "paid", "completed"].includes(String(payload.paymentStatus || payload.payment_status || "").toLowerCase());
+  if ((data.eventName || payload.eventName) === "order.created.v1" &&
+      ["customer", "buyer"].includes(recipientType)) {
+    const paymentProvider = String(payload.paymentProvider || payload.payment_provider || "").toLowerCase();
+    const isCod = ["cod", "cash_on_delivery"].includes(paymentProvider);
+    // For online payments, ORDER_PAID is the single customer confirmation email.
+    // COD has no later capture event, so its confirmed ORDER_CREATED email remains.
+    if (!isCod || !confirmed) {
+      await update({ status: "skipped", failureReason: isCod
+        ? "Customer confirmation waits for COD order confirmation"
+        : "Customer confirmation is sent by the order paid event" });
+      return { skipped: true, reason: isCod ? "order_not_confirmed" : "online_order_confirmation_deferred" };
+    }
+  }
   const preference = data.userId ? await lookupPreference(data.userId) : null;
   const decision = deliveryDecision(preference, { channel: "email", eventName: data.eventName, payload: data.payload, scheduled: true });
   if (!decision.allowed) {

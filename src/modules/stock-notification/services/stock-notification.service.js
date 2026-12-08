@@ -6,6 +6,7 @@ const { ProductRepository } = require("../../product/repositories/product.reposi
 const { StockNotificationRepository } = require("../repositories/stock-notification.repository");
 const { ProductModel } = require("../../product/models/product.model");
 const { productImagesFromProduct } = require("../../../shared/domain/product-media");
+const { renderBrandLink } = require("../../notification/services/email-layout");
 
 const SELLER_ROLES = new Set(["seller", "seller-admin", "seller-sub-admin"]);
 let notificationQueue;
@@ -240,7 +241,7 @@ class StockNotificationService {
               </table>
               <p style="margin:14px 0 0 0;color:#a5aabb;font-size:11px;line-height:1.6;">
                 You received this because you asked us to notify you when this item was available again.<br>
-                &copy; ${currentYear} ${this.escapeHtml(brandName)}. All rights reserved.
+                &copy; ${currentYear} ${renderBrandLink(brandName, "customer")}. All rights reserved.
               </p>
             </td>
           </tr>

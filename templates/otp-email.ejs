@@ -1,4 +1,4 @@
-function otpEmailTemplate({ firstName, otp, purpose, validityMinutes, isEmailVerification = false, isSignIn = false, isPasswordReset = false, passwordResetHeading = "Reset your password" }) {
+function otpEmailTemplate({ recipientType = "customer", firstName, otp, purpose, validityMinutes, isEmailVerification = false, isSignIn = false, isPasswordReset = false, passwordResetHeading = "Reset your password" }) {
   const escapeHtml = (value = "") =>
     String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -19,7 +19,7 @@ function otpEmailTemplate({ firstName, otp, purpose, validityMinutes, isEmailVer
   const displayPurpose = escapeHtml(String(purpose || "registration").trim());
   const displayOtp = escapeHtml(String(otp || "").replace(/\s+/g, ""));
   const heading = isPasswordReset ? escapeHtml(passwordResetHeading) : isSignIn ? "Your sign-in code" : isEmailVerification ? "Verify your email" : "Verify Your Account";
-  const { renderTrustStrip } = require("../src/modules/notification/services/email-layout");
+  const { renderTrustStrip, renderBrandLink } = require("../src/modules/notification/services/email-layout");
   const currentYear = new Date().getFullYear();
 
   return `
@@ -39,7 +39,6 @@ function otpEmailTemplate({ firstName, otp, purpose, validityMinutes, isEmailVer
           .sg-brand-text { font-size: 11px !important; letter-spacing: 1.3px !important; white-space: nowrap !important; }
           .sg-code { font-size: 38px !important; letter-spacing: 9px !important; padding-left: 8px !important; padding-right: 8px !important; }
           .sg-code-cell { padding: 8px 12px 24px !important; }
-          .sg-trust-column { display: block !important; width: 100% !important; max-width: 100% !important; border-bottom:1px solid #e6e9f2 !important; }
         }
       </style>
   </head>
@@ -84,13 +83,13 @@ function otpEmailTemplate({ firstName, otp, purpose, validityMinutes, isEmailVer
                       <td style="padding:12px 16px;font-size:11px;line-height:1.5;color:#0a1450;"><strong>${Number.isFinite(Number(validityMinutes)) && Number(validityMinutes) > 0 ? `This code expires in ${escapeHtml(validityMinutes)} minutes.` : "Use this code before it expires."}</strong><br>Please do not share it with anyone.</td>
                     </tr>
                   </table>
-                  ${renderTrustStrip({ responsive: true })}
+                  ${renderTrustStrip()}
                 </td>
               </tr>
               <tr>
                 <td align="center" style="background:#ffffff;border-top:1px solid #e6e9f2;padding:8px 20px 12px;">
                   <p style="margin:0;font-size:11px;line-height:1.7;color:#8a91a7;">This is an automated security email from ${escapeHtml(brandName)}. Please do not reply to this email. For assistance, contact <a href="mailto:samglobalsupport@gmail.com" style="color:#1d4ed8;text-decoration:underline;">samglobalsupport@gmail.com</a>.</p>
-                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${escapeHtml(brandName)}. All rights reserved.</p>
+                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${renderBrandLink(brandName, recipientType)}. All rights reserved.</p>
                 </td>
               </tr>
             </table>

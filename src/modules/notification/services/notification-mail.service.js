@@ -14,6 +14,7 @@ const {
 const { renderHeroArt } = require("./email-hero-art");
 
 const { escapeHtml, humanize, formatMoney, toAbsoluteUrl, row } = helpers;
+const { renderBrandLink } = require("./email-layout");
 const titleCase = (value = "") =>
   String(value || "")
     .replace(/[-_]+/g, " ")
@@ -240,7 +241,7 @@ const eventCopy = ({ eventName, subject, message, payload = {}, recipientType = 
       intro:
         recipientType === "seller"
           ? `You have received a paid order${productText}. Please review it and start processing.`
-          : `Your order${productText} is confirmed. Payment has been received and we are preparing it for processing.`,
+          : `Your order${productText} is confirmed and is being prepared for processing.`,
       rows: orderRows(payload, recipientType),
       ctaText: "View order",
     },
@@ -251,8 +252,10 @@ const eventCopy = ({ eventName, subject, message, payload = {}, recipientType = 
       ctaText: "View order",
     },
     [DOMAIN_EVENTS.ORDER_CANCELLED_V1]: {
-      title: "Order Cancelled",
-      intro: `This order${productText} has been cancelled. The details are listed below for your reference.`,
+      title: recipientType === "seller" ? "Order Cancellation - Action Required" : "Order Cancelled",
+      intro: recipientType === "seller"
+        ? `Order${productText} was cancelled. Stop processing the affected items and review the cancellation details in your seller panel.`
+        : `The affected items in this order${productText} were cancelled. Check the refund section for any amount due and its current status.`,
       rows: orderRows(payload, recipientType),
       ctaText: "View order",
     },
@@ -339,7 +342,7 @@ const eventCopy = ({ eventName, subject, message, payload = {}, recipientType = 
   };
 };
 
-const wrapEmail = ({ title, intro, rows = [], ctaText = "View details", ctaUrl = "" }) => {
+const wrapEmail = ({ title, intro, rows = [], ctaText = "View details", ctaUrl = "", recipientType = "customer" }) => {
   const detailRows = rows
     .filter((row) => row?.value !== undefined && row?.value !== null && row?.value !== "")
     .map(
@@ -432,7 +435,7 @@ const wrapEmail = ({ title, intro, rows = [], ctaText = "View details", ctaUrl =
                     This is an automated transactional email from ${escapeHtml(brandName)}. Please do not reply to this email.
                     ${supportEmail ? ` For assistance, contact <a href="mailto:${escapeHtml(supportEmail)}" style="color:#1d4ed8;text-decoration:underline;">${escapeHtml(supportEmail)}</a>.` : " Please contact support if you need assistance."}
                   </p>
-                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${escapeHtml(brandName)}. All rights reserved.</p>
+                  <p style="margin:12px 0 0;font-size:11px;line-height:1.7;color:#8a91a7;">&copy; ${currentYear} ${renderBrandLink(brandName, recipientType)}. All rights reserved.</p>
                 </td>
               </tr>
             </table>
@@ -486,6 +489,7 @@ const buildTemplate = ({ subject, message, payload = {}, recipientType = "custom
     subject: title,
     text: `${title}\n\n${intro}${detailText ? `\n\n${detailText}` : ""}${!detailText && reference ? `\nReference: ${reference}` : ""}${!detailText && status ? `\nStatus: ${status}` : ""}`,
     html: wrapEmail({
+      recipientType,
       title,
       intro,
       rows,
