@@ -396,7 +396,13 @@ class OrderService {
   }
 
   async createOrder(payload, actor) {
-    const operation = () => this.createOrderLocked(payload, actor);
+    const queuedAt = process.hrtime.bigint();
+    const diagnostic = String(payload.idempotencyKey || '').startsWith('bench');
+    if (diagnostic) logger.info({ operationKey: payload.idempotencyKey, stage: 'checkout_lock_requested' }, 'Benchmark checkout stage');
+    const operation = () => {
+      if (diagnostic) logger.info({ operationKey: payload.idempotencyKey, stage: 'checkout_lock_acquired', elapsedMs: Number(process.hrtime.bigint() - queuedAt) / 1e6 }, 'Benchmark checkout stage');
+      return this.createOrderLocked(payload, actor);
+    };
     const keys = [
       // All promotional checkouts share budget/customer limits across codes.
       payload.couponCode ? "marketing:global" : null,
@@ -410,6 +416,14 @@ class OrderService {
   }
 
   async createOrderLocked(payload, actor) {
+    let lastStageAt = process.hrtime.bigint();
+    const stage = name => {
+      if (!String(payload.idempotencyKey || '').startsWith('bench')) return;
+      const now = process.hrtime.bigint();
+      logger.info({ operationKey: payload.idempotencyKey, stage: name, sincePreviousMs: Number(now - lastStageAt) / 1e6 }, 'Benchmark checkout stage');
+      lastStageAt = now;
+    };
+    stage('idempotency_lookup_start');
     if ([PAYMENT_PROVIDER.MANUAL_BANK_TRANSFER, PAYMENT_PROVIDER.MANUAL_UPI].includes(payload.paymentProvider)) {
       throw new AppError(
         "Manual UPI and bank transfer are not available. Choose Razorpay or Cash on Delivery.",
@@ -426,6 +440,7 @@ class OrderService {
       }
     }
 
+    stage('pricing_start');
     const pricedOrder = await this.pricingService.priceOrder({
       items: payload.items,
       couponCode: payload.couponCode,
@@ -434,6 +449,7 @@ class OrderService {
       userId: actor.userId,
       paymentProvider: payload.paymentProvider,
     });
+    stage('pricing_done');
     const orderId = uuidv4();
     const orderNumber = payload.orderNumber || this.orderRepository.generateOrderNumber();
     const payableAmount = pricedOrder.pricing.payableAmount;
@@ -473,7 +489,9 @@ class OrderService {
     let couponUsageFinalized = false;
 
     try {
+      stage('inventory_reserve_start');
       await this.inventoryService.reserveForOrder(orderId, actor.userId, pricedOrder.items);
+      stage('inventory_reserve_done_wallet_start');
       await this.walletService.hold(
         actor.userId,
         pricedOrder.walletToReserveAmount,
@@ -481,6 +499,7 @@ class OrderService {
         { reason: "order_checkout" },
       );
 
+      stage('sql_order_create_start');
       const order = await this.orderRepository.createOrder(
         {
           id: orderId,
@@ -557,7 +576,9 @@ class OrderService {
         },
         orderEvent,
       );
+      stage('sql_order_create_done_hydration_start');
       const hydratedOrder = await this.orderRepository.findByIdWithItems(order.id);
+      stage('hydration_done_postprocessing_start');
       await this.dealService.reserveOrderSales(hydratedOrder, {
         userId: actor.userId,
         role: actor.role || "buyer",

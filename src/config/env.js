@@ -276,6 +276,11 @@ const env = {
     process.env.POSTGRES_URL || "postgresql://postgres:postgres@localhost:5432/ecommerce",
   postgres: {
     poolMax: parsePositiveInteger(process.env.POSTGRES_POOL_MAX, 5),
+    operationLockPoolMax: parsePositiveInteger(process.env.OPERATION_LOCK_POOL_MAX, 20),
+    // Payment advisory locks hold one dedicated connection while the
+    // confirmation workflow runs. Keep this pool separate so concurrent
+    // payments do not queue behind the general query pool.
+    paymentLockPoolMax: parsePositiveInteger(process.env.PAYMENT_LOCK_POOL_MAX, 20),
     connectionTimeoutMillis: parsePositiveInteger(process.env.POSTGRES_CONNECTION_TIMEOUT_MS, 30000),
     idleTimeoutMillis: parsePositiveInteger(process.env.POSTGRES_IDLE_TIMEOUT_MS, 30000),
   },

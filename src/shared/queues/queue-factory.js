@@ -1,8 +1,10 @@
 const { Queue, Worker } = require("bullmq");
 const { redis } = require("../../infrastructure/redis/redis-client");
 
+const observedQueues = new Map();
+
 function createQueue(name) {
-  return new Queue(name, {
+  const queue = new Queue(name, {
     connection: redis,
     defaultJobOptions: {
       attempts: 3,
@@ -14,6 +16,8 @@ function createQueue(name) {
       removeOnFail: 1000,
     },
   });
+  observedQueues.set(name, queue);
+  return queue;
 }
 
 function createWorker(name, processor, options = {}) {
@@ -23,4 +27,4 @@ function createWorker(name, processor, options = {}) {
   });
 }
 
-module.exports = { createQueue, createWorker };
+module.exports = { createQueue, createWorker, observedQueues };

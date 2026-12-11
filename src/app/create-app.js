@@ -132,6 +132,8 @@ async function createApp({ startBackgroundServices = true } = {}) {
     })
   );
 
+  require("../infrastructure/observability/public-monitor").registerPublicMonitor(app, { postgresPool, mongoose, redis });
+
   app.use(rateLimit({
     windowMs: 60 * 1000,
     max: env.production ? 300 : 3000,
