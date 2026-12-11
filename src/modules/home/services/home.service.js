@@ -425,7 +425,7 @@ class HomeService {
           },
           deal: {
             dealId: deal.id || deal.dealId,
-            variantId: deal.variantId, variantSku: deal.variantSku,
+            variantId: productObject.variantId, variantSku: productObject.variantSku,
             sellingPrice: productObject.salePrice, catalogPrice: productObject.mrp,
             title: deal.title,
             discountPercent: Number(productObject.discountPercent || 0),

@@ -764,7 +764,7 @@ class DealService {
             badge: dealBadge,
             source: deal.metadata?.dealSource || null,
             dealType: deal.dealType,
-            variantId: deal.variantId, variantSku: deal.variantSku,
+            variantId: product.variantId, variantSku: product.variantSku,
             catalogPrice: product.mrp, sellingPrice: product.salePrice,
             allocatedQuantity: Number(deal.allocatedQuantity || 0),
             soldQuantity: Number(deal.soldQuantity || 0),

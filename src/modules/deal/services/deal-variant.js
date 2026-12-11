@@ -6,10 +6,15 @@ function plainProduct(product) {
 function resolveDealVariant(product, deal = {}) {
   const variants = plainProduct(product).variants || [];
   if (!deal.variantId && !deal.variantSku) return null;
-  return variants.find((variant) =>
-    (!deal.variantId || String(variant._id || variant.id || "") === String(deal.variantId)) &&
-    (!deal.variantSku || String(variant.sku || "") === String(deal.variantSku)),
-  ) || null;
+  const byId = deal.variantId
+    ? variants.find((variant) => String(variant._id || variant.id || "") === String(deal.variantId))
+    : null;
+  if (byId) return !deal.variantSku || String(byId.sku || "") === String(deal.variantSku) ? byId : null;
+  // Product edits can regenerate subdocument IDs. The SKU still identifies
+  // the selected variant; never substitute an unrelated/default variant.
+  return deal.variantSku
+    ? variants.find((variant) => String(variant.sku || "") === String(deal.variantSku)) || null
+    : null;
 }
 function variantPrices(product, variant) {
   const value = plainProduct(product);

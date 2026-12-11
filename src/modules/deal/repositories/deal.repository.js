@@ -449,16 +449,18 @@ class DealRepository {
         const dealId = item.deal_id || snapshot.dealId || snapshot.id;
         const quantity = Number(item.quantity || 0);
         const [deal] = await trx("deals").where("id", dealId).forUpdate().limit(1);
+        // Serialize by deal before checking the unique sale. A replay must not
+        // increment reserved_quantity when its insert would be ignored.
+        const existing = await trx("deal_sales").where({ deal_id: dealId, order_item_id: item.id }).first();
+        if (existing) {
+          continue;
+        }
         if (!deal || !["active", "scheduled"].includes(deal.status) || new Date(deal.start_at).getTime() > Date.now() || new Date(deal.end_at).getTime() <= Date.now()) {
           throw new Error("Deal is no longer available");
         }
         if (Number(deal.allocated_quantity || 0) > 0 && Number(deal.sold_quantity || 0) + Number(deal.reserved_quantity || 0) + quantity > Number(deal.allocated_quantity || 0)) {
           throw new Error("Deal allocated quantity is sold out");
         }
-        await trx("deals").where("id", dealId).update({
-          reserved_quantity: Number(deal.reserved_quantity || 0) + quantity,
-          updated_at: knex.fn.now(),
-        });
         const lineTotal = Number(item.line_total || item.lineTotal || 0);
         const commissionAmount = Number(item.platform_fee_amount || item.platformFeeAmount || 0);
         const [sale] = await trx("deal_sales")
@@ -485,6 +487,10 @@ class DealRepository {
           .ignore()
           .returning("*");
         if (sale) {
+          await trx("deals").where("id", dealId).update({
+            reserved_quantity: Number(deal.reserved_quantity || 0) + quantity,
+            updated_at: knex.fn.now(),
+          });
           inserted.push(sale);
           await this.insertTimeline(trx, {
             dealId,
