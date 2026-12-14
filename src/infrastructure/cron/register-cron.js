@@ -176,6 +176,7 @@ function registerCronJobs() {
   runPeriodicJob("rto-financial-reconciliation", async () => {
     return cancellationService.reconcileRtoSettlements({ limit: 100 });
   }, 5 * 60 * 1000);
+  runPeriodicJob("kyc-document-dispatch", async () => require("../../modules/seller/services/kyc-document.service").kycDocumentService.recover(), 60000);
   runPeriodicJob("outbox-flush", async () => outboxProcessor.flushPending(), 15 * 1000);
   runPeriodicJob("notification-event-retry", async () => require("../../modules/notification/services/publish-use-case").retryNotificationEvents(), 60000);
 }

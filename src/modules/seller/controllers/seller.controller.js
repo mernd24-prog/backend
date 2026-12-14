@@ -1,3 +1,4 @@
+const { kycDocumentService } = require("../services/kyc-document.service");
 const { okResponse } = require("../../../shared/http/reply");
 const { SellerService } = require("../services/seller.service");
 const { PlatformService } = require("../../platform/services/platform.service");
@@ -37,6 +38,16 @@ class SellerController {
     const actor = getCurrentUser(req);
     const kyc = await this.sellerService.submitKyc(req.body, actor);
     res.status(201).json(okResponse(kyc));
+  };
+
+  stageKycDocuments = async (req, res) => {
+    const sellerId = this.sellerService.getSellerId(getCurrentUser(req));
+    res.status(202).json(okResponse(await kycDocumentService.stage(req.body.documents, sellerId)));
+  };
+
+  kycDocumentStatus = async (req, res) => {
+    const sellerId = this.sellerService.getSellerId(getCurrentUser(req));
+    res.json(okResponse(await kycDocumentService.status(req.params.documentId, sellerId)));
   };
 
   uploadKycDocuments = async (req, res) => {

@@ -180,10 +180,12 @@ metaRoutes.get(
         break;
       case "states":
         const countryId = parentId || req.query.countryId || "";
-        result = countryId
-          ? await commonManagementService.listStates({ ...query, countryId })
-          : { items: [], total: 0 };
-        options = result.items.map((item) => managedOption(item, { label: "name" }));
+        options = countryId
+          ? await commonManagementService.listStateOptions(countryId, {
+              search: req.query.search || req.query.q,
+              limit: req.query.limit,
+            })
+          : [];
         break;
       case "cities":
         const stateId = parentId || req.query.stateId || "";

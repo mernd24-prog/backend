@@ -10,6 +10,9 @@ const transporter = thirdPartyMailEnabled
       host: env.smtp.host,
       port: env.smtp.port,
       secure: env.smtp.secure,
+      connectionTimeout: 5000,
+      greetingTimeout: 5000,
+      socketTimeout: 10000,
       auth: env.smtp.authConfigured ? { user: env.smtp.user, pass: env.smtp.pass } : undefined,
     })
   : null;

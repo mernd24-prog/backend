@@ -1,3 +1,4 @@
+const { kycDocumentService } = require("./kyc-document.service");
 const { SellerRepository } = require("../repositories/seller.repository");
 const { makeEvent } = require("../../../contracts/events/event");
 const { DOMAIN_EVENTS } = require("../../../contracts/events/domain-events");
@@ -789,6 +790,7 @@ class SellerService {
 
   async submitKyc(payload, actor) {
     const sellerId = this.getSellerId(actor);
+    payload = { ...payload, documents: await kycDocumentService.resolveReferences(payload.documents, sellerId) };
     const sellerName = await this.getSellerAlertName(sellerId);
     const normalizedPayload = {
       ...payload,
@@ -848,6 +850,13 @@ class SellerService {
       this.kycVerificationService.verifyGst &&
       Boolean(normalizedPayload.gstNumber) &&
       !gstAlreadyVerified;
+
+    // Uploading the already validated documents does not depend on PAN/GST
+    // verification. Start it in parallel so Cloudinary/storage latency is
+    // hidden behind the provider request instead of extending KYC latency.
+    const documentsPromise = this.uploadKycDocuments(payload.documents || {}, actor)
+      .then((documents) => ({ documents }))
+      .catch((error) => ({ error }));
 
     logger.info(
       {
@@ -995,7 +1004,9 @@ class SellerService {
         ? this.getGstPrefill(verificationResult.gstResult)
         : null;
     const verifiedAt = new Date();
-    const documents = await this.uploadKycDocuments(payload.documents || {}, actor);
+    const documentResult = await documentsPromise;
+    if (documentResult.error) throw documentResult.error;
+    const documents = documentResult.documents;
     const record = await this.sellerRepository.upsertKyc({
       ...normalizedPayload,
       documents,
@@ -1512,20 +1523,24 @@ class SellerService {
     const sellerId = this.getSellerId(actor);
     const { organizationId, ...profileInput } = payload;
     actor = { ...actor, organizationId: organizationId || null };
-    if (organizationId) await sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId);
-    const existingSeller = await this.sellerRepository.findSellerById(sellerId);
+    // These reads are independent; doing them in parallel removes two DB
+    // round trips from every onboarding profile save.
+    const [existingSeller, kycRecord, existingOrg] = await Promise.all([
+      this.sellerRepository.findSellerById(sellerId),
+      this.sellerRepository.findKycBySellerId(sellerId),
+      organizationId
+        ? sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId)
+        : sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId),
+    ]);
     if (!existingSeller) {
       throw AppError.notFound("Seller profile");
     }
 
-    const kycRecord = await this.sellerRepository.findKycBySellerId(sellerId);
     const { submitOnboarding, ...profilePayload } = profileInput;
     const nextProfile = this.mergeSellerProfile(existingSeller.sellerProfile || {}, profilePayload);
     if (submitOnboarding === false) {
       nextProfile.onboardingSubmittedAt = null;
     }
-    const existingOrg = organizationId ? await sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId)
-      : await sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
     await sellerOrganizationService.assertNoIdentityConflicts(nextProfile, {
       sellerId,
       organizationId: existingOrg?.id || null,
@@ -1545,8 +1560,7 @@ class SellerService {
       nextProfile.bankRejectionReason = null;
     }
     if (submitOnboarding) {
-      const bankOrganization = organizationId ? await sellerOrganizationService.assertOrganizationForSeller(sellerId, organizationId)
-        : await sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
+      const bankOrganization = existingOrg;
       if (!bankOrganization || verificationFingerprint(bankOrganization) !== verificationFingerprint(nextProfile)) {
         throw new AppError("Save and verify bank ownership for the current legal business identity before submitting onboarding", 409);
       }
