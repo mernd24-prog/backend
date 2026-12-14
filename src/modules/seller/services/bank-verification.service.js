@@ -38,6 +38,13 @@ class BankVerificationService {
       if (payload.bankDetails && bankFingerprint(payload.bankDetails) !== bankFingerprint(context.bank)) {
         return publicVerification(this.staticMode ? { mode: "static" } : {});
       }
+      const manual = await this.repository.find(context.organization.id, context.fingerprint, "manual");
+      if (context.organization.documents?.bankProofUrl && manual &&
+          ["manual_submitted", "manual_reviewed"].includes(manual.stage) &&
+          ["review_required", "verified"].includes(manual.status)) {
+        await this.repository.publishResult(manual);
+        return publicVerification(manual);
+      }
       const mode = this.staticMode ? "static" : this.config.mode;
       let record = await this.repository.find(context.organization.id, context.fingerprint, mode);
       if (this.staticMode) {
@@ -58,7 +65,12 @@ class BankVerificationService {
     return record;
   }
 
-  async assertOnboardingVerified(organization) {
+  async assertOnboardingVerified(organization, { allowPendingManual = false } = {}) {
+    const manual = await this.repository.find(organization.id, verificationFingerprint(organization), "manual");
+    if (organization.documents?.bankProofUrl && manual && (
+      (manual.status === "verified" && manual.stage === "manual_reviewed" && manual.reviewed_by && manual.review_note) ||
+      (allowPendingManual && manual.status === "review_required" && manual.stage === "manual_submitted")
+    )) return manual;
     if (!this.staticMode) return this.assertVerified(organization);
     const record = await this.repository.find(organization.id, verificationFingerprint(organization), "static");
     if (record?.status !== "verified") throw new AppError("Complete the bank details step before submitting onboarding.", 409);
@@ -79,22 +91,23 @@ class BankVerificationService {
       }
       return record;
     }
-    if (organization.metadata?.bankVerification?.mode === "static") {
+    if (["static", "manual"].includes(organization.metadata?.bankVerification?.mode)) {
       throw new AppError("Complete live bank verification and admin approval before starting bank payouts.", 409);
     }
     return this.assertVerified(organization);
   }
 
   async submitManual(payload, actor) {
-    const context = await this.context(actor, payload.organizationId);
-    const proof = context.organization.documents?.bankProofUrl;
-    if (!proof) throw new AppError("Upload a cancelled cheque, bank statement or passbook before requesting manual bank review.", 422, null, "BANK_PROOF_REQUIRED");
-    return this.repository.withLock(context.organization.id, async () => {
+    const initial = await this.context(actor, payload.organizationId);
+    return this.repository.withLock(initial.organization.id, async () => {
+      const context = await this.context(actor, initial.organization.id);
+      const proof = context.organization.documents?.bankProofUrl;
+      if (!proof) throw new AppError("Upload a cancelled cheque, bank statement or passbook before requesting manual bank review.", 422, null, "BANK_PROOF_REQUIRED");
       let record = await this.repository.find(context.organization.id, context.fingerprint, "manual");
       if (!record) record = await this.repository.create(context.sellerId, context.organization.id, context.fingerprint, "manual");
       if (record.status === "verified") return publicVerification(record);
       record = await this.repository.update(record.id, {
-        status: "review_required", stage: "manual_submitted", message: "Bank proof submitted. Admin review is required before payouts can be enabled.",
+        status: "review_required", stage: "manual_submitted", message: "Bank proof submitted for admin review. You can continue onboarding; bank approval remains pending.",
         verified_at: null,
       });
       await this.repository.publishResult(record);

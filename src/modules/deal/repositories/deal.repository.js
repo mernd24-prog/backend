@@ -2,8 +2,32 @@
 
 const { knex } = require("../../../infrastructure/postgres/postgres-client");
 const { v4: uuidv4 } = require("uuid");
+const { AppError } = require("../../../shared/errors/app-error");
 
 class DealRepository {
+  async assertProductDealWindowAvailable(trx, deal, excludeId = null) {
+    // Pausing must not release a slot that can later be resumed. Variants share
+    // the product's slot. Adjacent [start, end) windows are allowed.
+    if (["cancelled", "completed", "expired", "rejected"].includes(deal.status)) return;
+    await trx.raw("SELECT pg_advisory_xact_lock(hashtext(?))", [`deal-product:${deal.product_id}`]);
+    const query = trx("deals")
+      .where("product_id", String(deal.product_id))
+      .whereIn("status", ["active", "scheduled", "paused"])
+      .where("start_at", "<", deal.end_at)
+      .where("end_at", ">", deal.start_at);
+    if (excludeId) query.whereNot("id", excludeId);
+    const conflict = await query.first();
+    if (conflict) {
+      throw new AppError(
+        `This product already belongs to deal ${conflict.deal_number || conflict.id} during the selected dates. Choose non-overlapping dates or cancel the existing deal.`,
+        409,
+        { conflictingDealId: conflict.id, conflictingDealNumber: conflict.deal_number,
+          startAt: conflict.start_at, endAt: conflict.end_at },
+        "PRODUCT_DEAL_OVERLAP",
+      );
+    }
+  }
+
   jsonb(value, fallback = {}) {
     let normalized = value;
     if (normalized === undefined || normalized === null || normalized === "") normalized = fallback;
@@ -227,7 +251,9 @@ class DealRepository {
 
   async createDeal(payload, timeline) {
     return knex.transaction(async (trx) => {
-      const [deal] = await trx("deals").insert({ id: payload.id || uuidv4(), ...this.normalizeDealPayload(payload) }).returning("*");
+      const data = this.normalizeDealPayload(payload);
+      await this.assertProductDealWindowAvailable(trx, data);
+      const [deal] = await trx("deals").insert({ id: payload.id || uuidv4(), ...data }).returning("*");
       await this.insertTimeline(trx, { ...timeline, dealId: deal.id });
       return this.normalizeDealRow(deal);
     });
@@ -235,6 +261,8 @@ class DealRepository {
 
   async updateDeal(dealId, payload, timeline) {
     return knex.transaction(async (trx) => {
+      const current = await trx("deals").where("id", dealId).forUpdate().first();
+      if (!current) return null;
       const data = this.normalizeDealPayload({
         ...payload,
         dealNumber: payload.dealNumber || undefined,
@@ -242,6 +270,7 @@ class DealRepository {
       });
       delete data.deal_number;
       delete data.created_by;
+      await this.assertProductDealWindowAvailable(trx, { ...current, ...data }, dealId);
       const [deal] = await trx("deals")
         .where("id", dealId)
         .update({ ...data, updated_at: knex.fn.now() })
@@ -256,6 +285,7 @@ class DealRepository {
     return knex.transaction(async (trx) => {
       const [current] = await trx("deals").where("id", dealId).forUpdate().limit(1);
       if (!current) return null;
+      await this.assertProductDealWindowAvailable(trx, { ...current, status: payload.status }, dealId);
       const [deal] = await trx("deals")
         .where("id", dealId)
         .update({

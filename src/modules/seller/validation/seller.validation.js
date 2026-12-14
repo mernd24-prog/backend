@@ -477,7 +477,9 @@ const reviewSellerBankSchema = Joi.object({
     validationId: Joi.string().pattern(/^fav_[a-zA-Z0-9]+$/),
     contactId: Joi.string().pattern(/^cont_[a-zA-Z0-9]+$/).when("action", { is: "recover_contact", then: Joi.required() }),
     fundAccountId: Joi.string().pattern(/^fa_[a-zA-Z0-9]+$/).when("action", { is: "recover_fund_account", then: Joi.required() }),
-    action: Joi.string().valid("sync", "approve_name_mismatch", "manual_approve", "recover_contact", "recover_fund_account", "reset_attempts").required(),
+    // Live provider sync/name-review/recovery actions are temporarily disabled.
+    // action: Joi.string().valid("sync", "approve_name_mismatch", "manual_approve", "recover_contact", "recover_fund_account", "reset_attempts").required(),
+    action: Joi.string().valid("manual_approve").required(),
     note: Joi.string().trim().min(10).max(2000).when("action", { is: Joi.valid("approve_name_mismatch", "manual_approve", "recover_contact", "recover_fund_account", "reset_attempts"), then: Joi.required() }),
   }).required(),
   query: Joi.object({}).required(), params: Joi.object({ sellerId: Joi.string().required() }).required(),

@@ -13,6 +13,7 @@ const { UserModel } = require("../../user/models/user.model");
 const { makeEvent } = require("../../../contracts/events/event");
 const { DOMAIN_EVENTS } = require("../../../contracts/events/domain-events");
 const { eventPublisher } = require("../../../infrastructure/events/event-publisher");
+const { knex } = require("../../../infrastructure/postgres/postgres-client");
 const {
   DEAL_STATUS,
   DEAL_TYPE,
@@ -59,7 +60,7 @@ class DealService {
       user.sellerProfile?.legalBusinessName ||
       fullName ||
       user.email ||
-      String(user._id || "");
+      "";
   }
 
   async getSellerSummaries(sellerIds = []) {
@@ -70,15 +71,29 @@ class DealService {
     ));
     if (!ids.length) return new Map();
 
-    const users = await UserModel.find({ _id: { $in: ids } })
+    const [users, organizations] = await Promise.all([UserModel.find({ _id: { $in: ids } })
       .select("email phone profile sellerProfile accountStatus")
       .lean()
-      .catch(() => []);
+      .catch(() => []),
+    knex("seller_organizations").whereIn("seller_id", ids)
+      .select("seller_id", "store_display_name", "legal_business_name", "is_default")
+      .orderBy("is_default", "desc").orderBy("created_at", "asc"),
+    ]);
+    const organizationsBySeller = new Map();
+    for (const organization of organizations) {
+      const id = String(organization.seller_id);
+      if (!organizationsBySeller.has(id)) organizationsBySeller.set(id, organization);
+    }
 
-    return new Map(users.map((user) => {
-      const displayName = this.getSellerDisplayName(user);
-      return [String(user._id), {
-        id: String(user._id),
+    const usersById = new Map(users.map(user => [String(user._id), user]));
+    return new Map(ids.map((id) => {
+      const user = usersById.get(id) || {};
+      const organization = organizationsBySeller.get(id);
+      const displayName = organization?.store_display_name || organization?.legal_business_name ||
+        this.getSellerDisplayName(user) || "Seller name unavailable";
+      return [id, {
+        id,
+        storeDisplayName: organization?.store_display_name || null,
         displayName,
         businessName: user.sellerProfile?.businessName || user.sellerProfile?.legalBusinessName || null,
         email: user.email || null,

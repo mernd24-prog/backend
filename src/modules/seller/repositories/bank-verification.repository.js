@@ -59,14 +59,17 @@ class BankVerificationRepository {
       if (!org || verificationFingerprint({ bankDetails: org.bank_details, legalBusinessName: org.legal_business_name, pan: org.pan }) !== record.bank_fingerprint) return;
       const previousStatus = org.metadata?.bankVerification?.status;
       const sameEvidence = org.metadata?.bankVerification?.id === record.id;
-      const publishedStatus = sameEvidence && ["verified", "rejected"].includes(org.bank_verification_status)
-        ? org.bank_verification_status
-        : record.status === "failed" ? "rejected" : "submitted";
+      const manuallyApproved = record.mode === "manual" && record.status === "verified" &&
+        record.stage === "manual_reviewed" && record.reviewed_by;
+      const publishedStatus = manuallyApproved ? "verified"
+        : sameEvidence && ["verified", "rejected"].includes(org.bank_verification_status)
+          ? org.bank_verification_status
+          : record.status === "failed" ? "rejected" : "submitted";
       await trx("seller_organizations").where({ id: org.id }).update({
         bank_verification_status: publishedStatus,
         metadata: trx.raw("COALESCE(metadata, '{}'::jsonb) || ?::jsonb", [JSON.stringify({ bankVerification: {
           id: record.id, status: record.status, message: record.message, beneficiaryName: record.beneficiary_name,
-          bankFingerprint: record.bank_fingerprint, verifiedAt: record.verified_at, mode: record.mode,
+          bankFingerprint: record.bank_fingerprint, verifiedAt: record.verified_at, mode: record.mode, stage: record.stage,
         } })]),
         updated_at: trx.fn.now(),
       });

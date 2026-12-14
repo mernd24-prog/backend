@@ -1550,11 +1550,11 @@ class SellerService {
       if (!bankOrganization || verificationFingerprint(bankOrganization) !== verificationFingerprint(nextProfile)) {
         throw new AppError("Save and verify bank ownership for the current legal business identity before submitting onboarding", 409);
       }
-      const bankRecord = await new BankVerificationService().assertOnboardingVerified(bankOrganization);
+      const bankRecord = await new BankVerificationService().assertOnboardingVerified(bankOrganization, { allowPendingManual: true });
       const alreadyApproved = bankOrganization.bankVerificationStatus === "verified" &&
         bankOrganization.metadata?.bankVerification?.id === bankRecord.id;
       nextProfile.bankVerificationStatus = alreadyApproved ? "verified" : "submitted";
-      nextProfile.bankVerification = { id: bankRecord.id, status: "verified", mode: bankRecord.mode, verifiedAt: bankRecord.verified_at };
+      nextProfile.bankVerification = { id: bankRecord.id, status: bankRecord.status, stage: bankRecord.stage, mode: bankRecord.mode, verifiedAt: bankRecord.verified_at };
       const { checklist } = makeSellerOnboardingState({
         sellerProfile: nextProfile, user: existingSeller, kyc: kycRecord,
       });

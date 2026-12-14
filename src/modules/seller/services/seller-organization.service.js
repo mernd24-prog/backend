@@ -932,7 +932,7 @@ class SellerOrganizationService {
     if (!organization?.id) return organization || null;
     const metadata = { ...(organization.metadata || {}) };
     if ((metadata.bankVerification && metadata.bankVerification.bankFingerprint !== verificationFingerprint(organization)) ||
-        (organization.bankVerificationStatus === "verified" && (!["live", "static"].includes(metadata.bankVerification?.mode) || metadata.bankVerification?.status !== "verified"))) {
+        (organization.bankVerificationStatus === "verified" && (!["live", "static", "manual"].includes(metadata.bankVerification?.mode) || metadata.bankVerification?.status !== "verified"))) {
       metadata.bankVerification = { status: "not_submitted", mode: null,
         message: "Verify bank ownership for the current legal business identity before receiving new payouts." };
     }

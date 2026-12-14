@@ -229,10 +229,14 @@ function makeSellerOnboardingChecklist({
       storedKycStatus === KYC_STATUS.VERIFIED,
     bankLinked:
       ["submitted", "verified"].includes(profile.bankVerificationStatus) &&
-      bankVerification?.status === "verified" &&
-      (bankVerification.mode === "live" ||
-        (env.staticBankVerification && bankVerification.mode === "static")) &&
+      ((bankVerification?.status === "verified" &&
+        (["live", "manual"].includes(bankVerification.mode) ||
+          (env.staticBankVerification && bankVerification.mode === "static"))) ||
+        (bankVerification?.mode === "manual" && bankVerification.status === "review_required" &&
+          bankVerification.stage === "manual_submitted")) &&
       hasCompleteSellerBankDetails(profile.bankDetails),
+    bankReviewPending: bankVerification?.mode === "manual" &&
+      bankVerification.status === "review_required" && bankVerification.stage === "manual_submitted",
     billingAddressCompleted: missingBillingFields.length === 0,
     documentsSubmitted: missingDocumentFields.length === 0,
     firstProductPublished: storedChecklist.firstProductPublished === true,
@@ -297,11 +301,12 @@ function getSellerOnboardingStatus(
     checklist.billingAddressCompleted === true &&
     checklist.documentsSubmitted === true;
 
-  if (baseComplete && kycStatus === KYC_STATUS.VERIFIED) {
+  if (baseComplete && kycStatus === KYC_STATUS.VERIFIED && !checklist.bankReviewPending) {
     return SELLER_ONBOARDING_STATUS.READY_FOR_GO_LIVE;
   }
 
-  if (baseComplete && [KYC_STATUS.SUBMITTED, KYC_STATUS.UNDER_REVIEW].includes(kycStatus)) {
+  if (baseComplete && ([KYC_STATUS.SUBMITTED, KYC_STATUS.UNDER_REVIEW].includes(kycStatus) ||
+      (kycStatus === KYC_STATUS.VERIFIED && checklist.bankReviewPending))) {
     return SELLER_ONBOARDING_STATUS.UNDER_REVIEW;
   }
 

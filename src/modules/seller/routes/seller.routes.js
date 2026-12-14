@@ -18,7 +18,7 @@ const {
   updateSellerChargeSettingsSchema,
   updateSellerAddressSchema,
   updateSellerBankSchema,
-  verifySellerBankSchema,
+  // verifySellerBankSchema, // Live onboarding verification is temporarily disabled.
   manualSellerBankSchema,
   sellerBankStatusSchema,
   reviewSellerBankSchema,
@@ -52,12 +52,13 @@ const {
 
 const sellerRoutes = express.Router();
 const sellerController = new SellerController();
-const { rateLimit } = require("express-rate-limit");
-const bankVerificationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10,
-  keyGenerator: (req) => String(req.auth.sub), standardHeaders: "draft-7", legacyHeaders: false });
-
-sellerRoutes.post("/onboarding/bank/verify", authenticatePendingSeller,
-  bankVerificationLimit, checkInput(verifySellerBankSchema), catchErrors(sellerController.verifyBank));
+// Live bank verification is temporarily disabled. Onboarding uses manual proof review.
+// Restore the schema import and limiter together if this endpoint is re-enabled.
+// const { rateLimit } = require("express-rate-limit");
+// const bankVerificationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10,
+//   keyGenerator: (req) => String(req.auth.sub), standardHeaders: "draft-7", legacyHeaders: false });
+// sellerRoutes.post("/onboarding/bank/verify", authenticatePendingSeller,
+//   bankVerificationLimit, checkInput(verifySellerBankSchema), catchErrors(sellerController.verifyBank));
 sellerRoutes.post("/onboarding/bank/manual-submit", authenticatePendingSeller,
   checkInput(manualSellerBankSchema), catchErrors(sellerController.submitManualBankVerification));
 sellerRoutes.post("/onboarding/bank/status", authenticatePendingSeller,

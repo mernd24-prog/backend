@@ -301,6 +301,23 @@ class ReferralService {
     }
   }
 
+  async getGrowthPartnerSummary(parentInfluencerId) {
+    if (!parentInfluencerId) return null;
+    const parent = await this.referralRepository.getInfluencerProfileById(parentInfluencerId);
+    if (!parent) return null;
+    const plain = this.toPlainObject(parent);
+    let identity = plain.accountId
+      ? await this.referralRepository.getInfluencerAccountById(plain.accountId) : null;
+    if (!identity && plain.userId) identity = await this.referralRepository.getUserById(plain.userId);
+    if (!identity && plain.userId) identity = await this.referralRepository.getInfluencerAccountById(plain.userId);
+    if (!identity && plain.accountId) identity = await this.referralRepository.getUserById(plain.accountId);
+    const user = this.toPlainObject(identity) || {};
+    const name = [user.profile?.firstName, user.profile?.lastName].filter(Boolean).join(" ").trim() ||
+      user.name || [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
+    // Only return display identity; never expose the parent's account or bank data.
+    return { id: this.getRecordId(plain), name: name || null };
+  }
+
   async enrichInfluencer(profile) {
     const plainProfile = this.toPlainObject(profile);
     const influencerId = this.getRecordId(plainProfile);
@@ -323,10 +340,13 @@ class ReferralService {
     const legacyAccountUser = !account && !legacyUser && !migratedAccount && plainProfile.accountId
       ? await this.referralRepository.getUserById(plainProfile.accountId) : null;
     const identity = account || migratedAccount || legacyUser || legacyAccountUser;
+    const growthPartner = plainProfile.influencerType === "child"
+      ? await this.getGrowthPartnerSummary(plainProfile.parentInfluencerId) : null;
 
     return {
       ...plainProfile,
       id: influencerId,
+      growthPartner,
       account: account || migratedAccount ? this.toPlainObject(account || migratedAccount) : null,
       user: this.toPlainObject(identity),
       legacyUser: legacyUser ? this.toPlainObject(legacyUser) : null,

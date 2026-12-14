@@ -491,6 +491,7 @@ class SellerRepository {
     const { rows } = await postgresPool.query(
       `SELECT
          o.id,
+         o.order_number,
          o.buyer_id,
          o.status,
          o.currency,
