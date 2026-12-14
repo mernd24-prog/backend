@@ -1,3 +1,4 @@
+const { logger } = require("../../../shared/logger/logger");
 const { modulePresentation, savedModulePresentation } = require("../../../shared/auth/admin-module-presentation");
 const { canonicalModules, modulesForRole, moduleCode, supportedActions, isNavigationModule } = require("../../../shared/auth/rbac-module-policy");
 const { v4: uuidv4 } = require("uuid");
@@ -1067,6 +1068,35 @@ class RbacService {
       });
     }
     return result;
+  }
+
+  // Internal signup path reuses the persisted account and focused role
+  // permission data. Administrative and custom assignments retain full validation.
+  async assignSignupRole(user, assignedBy) {
+    if (![ROLES.BUYER, ROLES.SELLER].includes(user?.role) || !user?.id) {
+      throw new AppError("Invalid signup role", 403);
+    }
+    const startedAt = performance.now();
+    const role = await this.rbacRepository.getSignupRole(user.role);
+    const roleReadMs = Math.round(performance.now() - startedAt);
+    if (!role) return null;
+    if (role.active === false || role.type === "custom" || role.slug !== user.role) {
+      throw new AppError("Invalid signup system role", 403);
+    }
+    const allowed = new Set(modulesForRole(user.role));
+    const permissions = (role.rolePermissions || []).map(row => row.permission || row);
+    if (permissions.some(row => !allowed.has(this.normalizePermissionRow(row).moduleSlug))) {
+      throw new AppError("Permission is outside the target user's role scope", 403);
+    }
+    try {
+      return await this.rbacRepository.assignSignupRole(String(user.id), role.id, assignedBy || String(user.id));
+    } catch (error) {
+      if (error instanceof AppError && error.statusCode === 409) return null;
+      throw error;
+    } finally {
+      logger.warn({ operation: "assignSignupRole", role: user.role, roleReadMs,
+        durationMs: Math.round(performance.now() - startedAt) }, "Signup role assignment timings");
+    }
   }
 
   async assignRoleToUserBySlug(userId, roleSlug, assignedBy, options = {}) {

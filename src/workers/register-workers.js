@@ -40,6 +40,7 @@ function registerWorkers() {
     }
   });
   workers = [
+    createWorker("kyc-documents", job => require("../modules/seller/services/kyc-document.service").kycDocumentService.process(job), { concurrency: 2 }),
     campaignWorker,
     bulkWorker,
     createWorker(

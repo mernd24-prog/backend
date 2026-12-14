@@ -227,15 +227,30 @@ const normalizeRefundComponentPolicy = (source = {}, fallback = {}) => ({
 });
 
 class CommerceSettingsService {
+  constructor() {
+    this.adminSettingsTableReady = null;
+  }
+
   async ensureTable() {
-    if (await knex.schema.hasTable("admin_settings")) return;
-    await knex.schema.createTable("admin_settings", (table) => {
-      table.string("setting_key", 96).primary();
-      table.jsonb("setting_value").notNullable().defaultTo({});
-      table.string("updated_by", 64).nullable();
-      table.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
-      table.timestamp("updated_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
+    if (this.adminSettingsTableReady) return this.adminSettingsTableReady;
+
+    // Share one schema check among concurrent requests instead of querying
+    // PostgreSQL for every payment/order request.
+    this.adminSettingsTableReady = (async () => {
+      if (await knex.schema.hasTable("admin_settings")) return;
+      await knex.schema.createTable("admin_settings", (table) => {
+        table.string("setting_key", 96).primary();
+        table.jsonb("setting_value").notNullable().defaultTo({});
+        table.string("updated_by", 64).nullable();
+        table.timestamp("created_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
+        table.timestamp("updated_at", { useTz: true }).notNullable().defaultTo(knex.fn.now());
+      });
+    })().catch((error) => {
+      this.adminSettingsTableReady = null;
+      throw error;
     });
+
+    return this.adminSettingsTableReady;
   }
 
   mergeSettings(base = DEFAULT_SETTINGS, override = {}) {

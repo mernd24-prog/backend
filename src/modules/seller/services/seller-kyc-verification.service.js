@@ -160,30 +160,25 @@ class SellerKycVerificationService {
        */
 
 
+      const panPromise = this.verifyPan
+        ? this.identityVerificationProvider.verifyPan({
+            panNumber: payload.panNumber,
+            name: payload.legalName,
+            dob: payload.dateOfBirth,
+          })
+        : Promise.resolve(null);
+      const gstPromise = this.verifyGst && payload.gstNumber
+        ? this.identityVerificationProvider.verifyGst(payload.gstNumber)
+        : Promise.resolve(null);
+
+      [panResult, gstResult] = await Promise.all([panPromise, gstPromise]);
+
       if(this.verifyPan){
 
 
         console.log(
           "\nVerifying PAN..."
         );
-
-
-        panResult =
-          await this.identityVerificationProvider.verifyPan({
-
-            panNumber:
-              payload.panNumber,
-
-
-            name:
-              payload.legalName,
-
-
-            dob:
-              payload.dateOfBirth,
-
-          });
-
 
 
         console.log(
@@ -228,11 +223,6 @@ class SellerKycVerificationService {
           },
           "Seller onboarding GST verification starting",
         );
-
-        gstResult =
-          await this.identityVerificationProvider.verifyGst(
-            payload.gstNumber
-          );
 
         console.log(
           "GST Response:"

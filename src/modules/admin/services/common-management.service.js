@@ -31,6 +31,39 @@ const getSort = (query = {}, fallback = { createdAt: -1 }) => {
 };
 
 class CommonManagementService {
+  static dropdownCache = new Map();
+
+  static clearStateDropdownCache() {
+    for (const key of CommonManagementService.dropdownCache.keys()) {
+      if (key.startsWith("state:")) CommonManagementService.dropdownCache.delete(key);
+    }
+  }
+
+  async listStateOptions(countryId, { search = "", limit = 250 } = {}) {
+    const normalizedCountryId = String(countryId || "").trim();
+    if (!normalizedCountryId) return [];
+    const normalizedSearch = String(search || "").trim().toLowerCase();
+    const cacheKey = `state:${normalizedCountryId}:${normalizedSearch}:${Math.min(Math.max(Number(limit) || 250, 1), 250)}`;
+    const cached = CommonManagementService.dropdownCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.items;
+
+    const filter = { countryId: normalizedCountryId, active: true };
+    if (normalizedSearch) filter.name = { $regex: normalizedSearch, $options: "i" };
+    const rows = await AdminStateModel.find(filter)
+      .select("_id name")
+      .sort({ name: 1 })
+      .limit(Math.min(Math.max(Number(limit) || 250, 1), 250))
+      .lean();
+    const items = rows.map((item) => ({
+      label: item.name,
+      value: String(item._id),
+      id: String(item._id),
+      meta: { active: true },
+    }));
+    CommonManagementService.dropdownCache.set(cacheKey, { items, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return items;
+  }
+
   toLegacy(record = {}, extras = {}) {
     const item = typeof record.toObject === "function" ? record.toObject() : record;
     return {
@@ -80,6 +113,7 @@ class CommonManagementService {
       { _id: { $in: normalizedIds.filter(Boolean) } },
       { $set: { active: !isDisable } },
     );
+    if (model === AdminStateModel) CommonManagementService.clearStateDropdownCache();
     return { updated: normalizedIds.length, active: !isDisable };
   }
 
@@ -144,6 +178,7 @@ class CommonManagementService {
       countryId: payload.countryId || payload.country_code,
       active: payload.active ?? payload.isDisable !== true,
     });
+    CommonManagementService.clearStateDropdownCache();
     return this.toLegacy(await state.populate("countryId"));
   }
 
@@ -160,6 +195,7 @@ class CommonManagementService {
       },
       { new: true },
     ).populate("countryId");
+    CommonManagementService.clearStateDropdownCache();
     if (!state) throw new AppError("State not found", 404);
     return this.toLegacy(state);
   }

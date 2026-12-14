@@ -1,3 +1,4 @@
+const Joi = require("joi");
 const express = require("express");
 const { SellerController } = require("../controllers/seller.controller");
 const { catchErrors } = require("../../../shared/middleware/catch-errors");
@@ -65,6 +66,14 @@ sellerRoutes.post("/onboarding/bank/status", authenticatePendingSeller,
 sellerRoutes.post("/:sellerId/bank/review", authenticate,
   allowRoles(ROLES.ADMIN, ROLES.SUPER_ADMIN, ROLES.SUB_ADMIN), allowActions(ACTIONS.KYC_REVIEW),
   checkInput(reviewSellerBankSchema), catchErrors(sellerController.reviewBankVerification));
+
+const documentUploadLimit = rateLimit({ windowMs: 10 * 60 * 1000, limit: 30,
+  keyGenerator: req => String(req.auth.sub), standardHeaders: "draft-7", legacyHeaders: false });
+sellerRoutes.post("/onboarding/kyc/document-uploads", authenticatePendingSeller, documentUploadLimit,
+  checkInput(uploadSellerKycDocumentsSchema), catchErrors(sellerController.stageKycDocuments));
+sellerRoutes.get("/onboarding/kyc/document-uploads/:documentId", authenticatePendingSeller,
+  checkInput(Joi.object({ params: Joi.object({ documentId: Joi.string().guid({ version: "uuidv4" }).required() }),
+    query: Joi.object({}), body: Joi.object({}) })), catchErrors(sellerController.kycDocumentStatus));
 
 // Onboarding routes - accessible with onboarding token
 sellerRoutes.post(

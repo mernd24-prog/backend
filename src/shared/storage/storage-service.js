@@ -1,3 +1,4 @@
+const { optimizeDocumentImage } = require("./document-image");
 const cloudinary = require("cloudinary").v2;
 const fs = require("fs/promises");
 const path = require("path");
@@ -324,8 +325,9 @@ class StorageService {
 
   async uploadDocument(value, options = {}) {
     ensureUploadStorageConfigured();
-    const document = this.buildDataUri(value);
+    let document = this.buildDataUri(value);
     this.validateDocumentPayload(document);
+    document = await optimizeDocumentImage(document);
 
     const documentKey = options.documentKey || "document";
     const publicId = [
@@ -379,21 +381,20 @@ class StorageService {
     const ownerId = sanitizePathSegment(options.ownerId || "anonymous");
     const folder = options.folder || `ecommerce/kyc/${ownerType}/${ownerId}`;
 
-    for (const [documentKey, value] of Object.entries(documents || {})) {
-      if (!this.isUploadPayload(value)) {
-        normalized[documentKey] = value;
-        continue;
+    const entries = Object.entries(documents || {});
+    // Bound image processing and storage concurrency to two documents.
+    let nextIndex = 0;
+    await Promise.all(Array.from({ length: Math.min(2, entries.length) }, async () => {
+      while (nextIndex < entries.length) {
+        const [documentKey, value] = entries[nextIndex++];
+        if (!this.isUploadPayload(value)) {
+          normalized[documentKey] = value;
+          continue;
+        }
+        const upload = await this.uploadDocument(value, { folder, ownerType, ownerId, documentKey });
+        normalized[documentKey] = upload.secure_url || upload.url;
       }
-
-      const upload = await this.uploadDocument(value, {
-        folder,
-        ownerType,
-        ownerId,
-        documentKey,
-      });
-
-      normalized[documentKey] = upload.secure_url || upload.url;
-    }
+    }));
 
     return normalized;
   }
