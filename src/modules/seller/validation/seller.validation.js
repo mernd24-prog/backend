@@ -255,7 +255,7 @@ const submitKycSchema = Joi.object({
     legalName: Joi.string().pattern(personNamePattern).min(2).max(120).required(),
     businessType: Joi.string().valid("individual", "proprietorship", "partnership", "private_limited"),
     dateOfBirth: Joi.date().iso().allow("", null),
-    documents: makeKycDocumentsSchema(sellerKycDocumentKeys),
+    documents: makeKycDocumentsSchema(sellerKycDocumentKeys, { allowDocumentIds: true }),
     bankDetails: sellerOrganizationBankSchema.default({}),
   }).required(),
   query: Joi.object({}).required(),

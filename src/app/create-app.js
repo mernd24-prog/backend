@@ -1,4 +1,5 @@
 const express = require("express");
+const compression = require("compression");
 const path = require("path");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -100,19 +101,29 @@ async function createApp({ startBackgroundServices = true } = {}) {
   const app = express();
 
   app.disable("x-powered-by");
-  app.disable("etag");
+  app.set("etag", "strong");
   app.set("trust proxy", 1);
 
   app.use(pinoHttp(requestLoggerOptions()));
   app.use(helmet());
+  // Compress JSON/HTML responses for slow mobile networks. Small responses
+  // are left untouched by the 1 KB threshold to avoid CPU overhead.
+  app.use(compression({ threshold: 1024, level: 6 }));
   app.use((req, res, next) => {
     if (req.path.startsWith("/api/")) {
-      delete req.headers["if-none-match"];
-      delete req.headers["if-modified-since"];
-      res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-      res.set("Pragma", "no-cache");
-      res.set("Expires", "0");
-      res.set("Surrogate-Control", "no-store");
+      // Authenticated/mutating APIs must remain fresh. Public metadata GETs
+      // can use ETag revalidation, which avoids retransmitting unchanged JSON.
+        const cacheableMetadata = req.method === "GET" && req.path.startsWith("/api/v1/meta/dropdowns/");
+      if (cacheableMetadata) {
+        res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=60");
+      } else {
+        delete req.headers["if-none-match"];
+        delete req.headers["if-modified-since"];
+        res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+        res.set("Pragma", "no-cache");
+        res.set("Expires", "0");
+        res.set("Surrogate-Control", "no-store");
+      }
     }
     next();
   });
@@ -131,6 +142,8 @@ async function createApp({ startBackgroundServices = true } = {}) {
       ],
     })
   );
+
+  require("../infrastructure/observability/public-monitor").registerPublicMonitor(app, { postgresPool, mongoose, redis });
 
   app.use(rateLimit({
     windowMs: 60 * 1000,

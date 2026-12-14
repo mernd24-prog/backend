@@ -30,10 +30,13 @@ const documentReferenceSchema = Joi.alternatives().try(
   documentUploadSchema,
 );
 
-function makeKycDocumentsSchema(documentKeys) {
+function makeKycDocumentsSchema(documentKeys, { allowDocumentIds = false } = {}) {
+  const reference = allowDocumentIds
+    ? Joi.alternatives().try(documentReferenceSchema, Joi.object({ documentId: Joi.string().guid({ version: "uuidv4" }).required() }))
+    : documentReferenceSchema;
   return Joi.object(
     Object.fromEntries(
-      documentKeys.map((key) => [key, documentReferenceSchema]),
+      documentKeys.map((key) => [key, reference]),
     ),
   ).default({});
 }

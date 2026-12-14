@@ -1,6 +1,7 @@
 const { moduleCode } = require("../../../shared/auth/rbac-module-policy");
 const { v4: uuidv4 } = require("uuid");
 const { Op } = require("sequelize");
+const { postgresPool } = require("../../../infrastructure/postgres/postgres-client");
 const {
   Module,
   Permission,
@@ -400,13 +401,50 @@ class RbacRepository {
     });
   }
 
-  async getRoleBySlug(slug) {
+  async assignSignupRole(userId, roleId, assignedBy) {
+    // Signup uses the PostgreSQL pool already initialized at bootstrap.
+    const existing = await postgresPool.query(
+      'SELECT id FROM user_roles WHERE user_id = $1 AND role_id = $2 AND revoked_at IS NULL LIMIT 1',
+      [userId, roleId],
+    );
+    if (existing.rows.length) return null;
+    const { rows } = await postgresPool.query(
+      'INSERT INTO user_roles (id, user_id, role_id, assigned_by, assigned_at, metadata) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+      [uuidv4(), userId, roleId, assignedBy, new Date(), {}],
+    );
+    return rows[0];
+  }
+
+  async getSignupRole(slug) {
+    // Read only scope-validation fields. Avoid hydrating the full permission
+    // catalog and repeated module JSON for every permission through Sequelize.
+    const { rows } = await postgresPool.query(`
+      SELECT DISTINCT r.id, r.slug, r.type, r.active,
+        p.slug AS "permissionSlug", m.slug AS "moduleSlug",
+        m.metadata AS "moduleMetadata"
+      FROM roles r
+      LEFT JOIN role_permissions rp ON rp.role_id = r.id
+      LEFT JOIN permissions p ON p.id = rp.permission_id
+      LEFT JOIN modules m ON m.id = p.module_id
+      WHERE r.slug = $1
+    `, [slug]);
+    if (!rows.length) return null;
+    const { id, type, active } = rows[0];
+    return { id, slug: rows[0].slug, type, active,
+      rolePermissions: rows.filter(row => row.permissionSlug).map(row => ({
+        permission: { slug: row.permissionSlug,
+          module: row.moduleSlug ? { slug: row.moduleSlug, metadata: row.moduleMetadata || {} } : null },
+      })),
+    };
+  }
+
+  async getRoleBySlug(slug, { includeModules = false } = {}) {
     return Role.findOne({
       where: { slug },
       include: [
         {
           association: "rolePermissions",
-          include: [{ association: "permission" }],
+          include: [{ association: "permission", ...(includeModules ? { include: [{ association: "module" }] } : {}) }],
           separate: true,
         },
       ],

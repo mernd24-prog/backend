@@ -1,3 +1,4 @@
+const { operationLockPool, withOperationLocks } = require('../../../infrastructure/postgres/operation-locks');
 const { attachRequestLocks } = require("../../../shared/domain/order-request-lock");
 const { ReturnModel } = require("../../returns/models/return.model");
 const {
@@ -40,13 +41,7 @@ class OrderRepository {
   }
 
   async withCheckoutLocks(keys, callback) {
-    const lockKeys = [...new Set((keys || []).filter(Boolean).map(String))].sort();
-    return knex.transaction(async (trx) => {
-      for (const key of lockKeys) {
-        await trx.raw("SELECT pg_advisory_xact_lock(hashtext(?))", [`checkout:${key}`]);
-      }
-      return callback();
-    });
+    return withOperationLocks(operationLockPool, 'checkout', keys, callback);
   }
 
   async createOrder(payload, event) {

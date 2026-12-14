@@ -1,6 +1,8 @@
+const { paymentLockPool, withOperationLocks } = require('../../../infrastructure/postgres/operation-locks');
 const { knex, postgresPool } = require("../../../infrastructure/postgres/postgres-client");
 const { v4: uuidv4 } = require("uuid");
 const { OutboxRepository } = require("../../../infrastructure/postgres/outbox.repository");
+const { withTransientDatabaseRetry } = require("../../../shared/errors/database-error");
 
 class PaymentRepository {
   constructor({ outboxRepository = new OutboxRepository() } = {}) {
@@ -8,13 +10,25 @@ class PaymentRepository {
   }
 
   async withOrderPaymentLock(orderId, callback) {
-    return knex.transaction(async (trx) => {
-      await trx.raw("SELECT pg_advisory_xact_lock(hashtext(?))", [`payment:${orderId}`]);
-      return callback();
-    });
+    // The lock pool itself can be temporarily exhausted under a burst. Retry
+    // acquisition safely; the callback remains serialized per order and all
+    // payment writes remain idempotent.
+    return withTransientDatabaseRetry(
+      () => withOperationLocks(paymentLockPool, 'payment', [orderId], callback),
+      { attempts: 3, delayMs: 150 },
+    );
   }
 
   async createPayment(payload, event) {
+    // Retry only the local database transaction. The gateway is not called
+    // here, and the idempotency key prevents duplicate logical payments.
+    return withTransientDatabaseRetry(
+      () => this.createPaymentOnce(payload, event),
+      { attempts: 3, delayMs: 150 },
+    );
+  }
+
+  async createPaymentOnce(payload, event) {
     const payment = {
       id: uuidv4(),
       order_id: payload.orderId,

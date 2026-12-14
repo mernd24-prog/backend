@@ -184,7 +184,10 @@ class AuthService {
     const email = this.normalizeOtpEmail(payload.email);
     const phone = this.normalizeSignupPhone(payload.phone);
 
-    const existingByEmail = await this.authRepository.findUserByEmail(email);
+    const [existingByEmail, existingByPhone] = await Promise.all([
+      this.authRepository.findUserByEmail(email),
+      this.authRepository.findUserByPhone(phone),
+    ]);
     if (existingByEmail) {
       await this.recordSecurityEvent(SECURITY_EVENTS.AUTH_LOGIN_FAILED, "failed", {
         email,
@@ -195,7 +198,6 @@ class AuthService {
       throw new AppError(`email already exists. Please login or use another email.`, 409);
     }
 
-    const existingByPhone = await this.authRepository.findUserByPhone(phone);
     if (existingByPhone) {
       await this.recordSecurityEvent(SECURITY_EVENTS.AUTH_LOGIN_FAILED, "failed", {
         email,
@@ -438,8 +440,8 @@ class AuthService {
     return safeProfile;
   }
 
-  async makeOnboardingResponse(user) {
-    const flowState = await this.getAuthStatus(user.id);
+  async makeOnboardingResponse(user, { useExistingUser = false } = {}) {
+    const flowState = await this.getAuthStatus(user.id, useExistingUser ? user : null);
     const onboardingToken = makeOnboardingToken({
       sub: user.id,
       email: user.email,
@@ -525,6 +527,9 @@ class AuthService {
     }
 
     try {
+      if ([ROLES.BUYER, ROLES.SELLER].includes(user.role)) {
+        return await this.rbacService.assignSignupRole(user, assignedBy);
+      }
       return await this.rbacService.assignRoleToUserBySlug(
         String(user.id),
         user.role,
@@ -536,6 +541,7 @@ class AuthService {
         },
       );
     } catch (error) {
+      logger.warn({ err: error, userId: String(user.id), role: user.role }, "Default RBAC role assignment failed");
       return null;
     }
   }
@@ -689,62 +695,86 @@ class AuthService {
   }
 
   async verifyRegistration(payload, requestContext = {}) {
-    const { email, otp } = payload;
+    const startedAt = performance.now();
+    const timings = {};
+    const measure = async (step, operation) => {
+      const start = performance.now();
+      try {
+        return await operation();
+      } finally {
+        timings[step] = Math.round(performance.now() - start);
+      }
+    };
+    let succeeded = false;
+    try {
+      const { email, otp } = payload;
 
-    // Verify OTP
-    await this.verifyOtp({ email, otp, purpose: "registration" }, requestContext);
+      // Check the registration session before consuming a valid OTP.
+      // Get registration data from Redis
+      const regKey = `registration:${email}`;
+      const registrationDataStr = await measure("registrationSession", () => redis.get(regKey));
+      if (!registrationDataStr) {
+        throw new AppError("Registration session expired. Please register again.", 400);
+      }
 
-    // Get registration data from Redis
-    const regKey = `registration:${email}`;
-    const registrationDataStr = await redis.get(regKey);
-    if (!registrationDataStr) {
-      throw new AppError("Registration session expired", 400);
-    }
+      await measure("verifyOtp", () => this.verifyOtp({ email, otp, purpose: "registration" }, requestContext));
+      const registrationData = JSON.parse(registrationDataStr);
+      const [, passwordHash] = await Promise.all([
+        measure("identityCheck", () => this.assertSignupIdentityAvailable(registrationData, requestContext)),
+        measure("passwordHash", () => hashText(registrationData.password)),
+      ]);
+      await measure("deleteSession", () => redis.del(regKey));
 
-    const registrationData = JSON.parse(registrationDataStr);
-    await this.assertSignupIdentityAvailable(registrationData, requestContext);
-    await redis.del(regKey);
+      // Create user
+      const isSeller = registrationData.role === ROLES.SELLER;
+      const user = await measure("createUser", () => this.authRepository.createUser({
+        email: registrationData.email,
+        phone: registrationData.phone,
+        phoneNormalized: this.normalizeSignupPhone(registrationData.phone),
+        passwordHash,
+        role: registrationData.role,
+        profile: registrationData.profile,
+        referralCode: this.makeReferralCode(registrationData.profile.firstName),
+        emailVerified: true,
+        accountStatus: isSeller ? "pending_approval" : "active",
+        ...(isSeller ? { sellerProfile: this.makeInitialSellerProfile(registrationData) } : {}),
+        authProviders: [],
+        refreshSessions: [],
+      }));
 
-    // Create user
-    const passwordHash = await hashText(registrationData.password);
-    const isSeller = registrationData.role === ROLES.SELLER;
-    const user = await this.authRepository.createUser({
-      email: registrationData.email,
-      phone: registrationData.phone,
-      phoneNormalized: this.normalizeSignupPhone(registrationData.phone),
-      passwordHash,
-      role: registrationData.role,
-      profile: registrationData.profile,
-      referralCode: this.makeReferralCode(registrationData.profile.firstName),
-      emailVerified: true,
-      accountStatus: isSeller ? "pending_approval" : "active",
-      ...(isSeller ? { sellerProfile: this.makeInitialSellerProfile(registrationData) } : {}),
-      authProviders: [],
-      refreshSessions: [],
-    });
+      await Promise.all([
+        measure("wallet", () => this.walletService.ensureWallet(user.id)),
+        measure("assignRole", () => this.assignDefaultRbacRole(user)),
+      ]);
+      // Referral rewards depend on wallet initialization.
+      await measure("referral", () => this.referralService.rewardReferral(registrationData.referralCode, user));
+      await measure("registrationEvent", () => this.publishUserRegisteredEvent(user, requestContext));
 
-    await this.walletService.ensureWallet(user.id);
-    await this.assignDefaultRbacRole(user);
-    await this.referralService.rewardReferral(registrationData.referralCode, user);
-    await this.publishUserRegisteredEvent(user, requestContext);
+      if (isSeller) {
+        const result = await measure("onboardingResponse", () => this.makeOnboardingResponse(user, { useExistingUser: true }));
+        succeeded = true;
+        return {
+          ...result,
+          message: this.getRegistrationSuccessMessage(registrationData.role),
+        };
+      }
 
-    if (isSeller) {
-      const result = await this.makeOnboardingResponse(user);
+      const result = await measure("issueTokens", () => this.issueTokens(user, requestContext, "password"));
+      succeeded = true;
       return {
         ...result,
         message: this.getRegistrationSuccessMessage(registrationData.role),
       };
+    } finally {
+      const durationMs = Math.round(performance.now() - startedAt);
+      const log = durationMs >= 1000 ? logger.warn.bind(logger) : logger.info.bind(logger);
+      log({ operation: "verifyRegistration", requestId: requestContext.requestId || null,
+        durationMs, timings, succeeded }, "Registration verification timings");
     }
-
-    const result = await this.issueTokens(user, requestContext, "password");
-    return {
-      ...result,
-      message: this.getRegistrationSuccessMessage(registrationData.role),
-    };
   }
 
-  async getAuthStatus(userId) {
-    const user = await this.authRepository.findUserById(userId);
+  async getAuthStatus(userId, existingUser = null) {
+    const user = existingUser || await this.authRepository.findUserById(userId);
     if (!user) {
       throw authError(AUTH_ERROR_CODES.USER_NOT_FOUND, 401);
     }
@@ -2466,10 +2496,18 @@ class AuthService {
 
   async resendOtp(payload, requestContext = {}) {
     if (payload.purpose === "registration") {
-      const registration = await redis.get(`registration:${payload.email}`);
+      const regKey = `registration:${payload.email}`;
+      const registration = await redis.get(regKey);
       if (!registration) throw new AppError("Registration session expired. Please register again.", 400);
       const data = JSON.parse(registration);
-      return this.sendOtp({ ...payload, mobile: data.phone, role: data.role, profile: data.profile }, requestContext);
+      const result = await this.sendOtp({ ...payload, mobile: data.phone, role: data.role, profile: data.profile }, requestContext);
+      // Match the fresh OTP lifetime without recreating an expired/deleted session.
+      const extended = await redis.expire(regKey, 600);
+      if (!extended) {
+        await redis.del(this.makeOtpKey(payload.email, "registration"));
+        throw new AppError("Registration session expired. Please register again.", 400);
+      }
+      return result;
     }
     return this.sendOtp(payload, requestContext);
   }
