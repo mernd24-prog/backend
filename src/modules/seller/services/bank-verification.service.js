@@ -164,10 +164,20 @@ class BankVerificationService {
         record = await this.repository.update(record.id, { validation_id: recovered.id, stage: "validation_submitted" });
       }
       if (payload.action === "manual_approve") {
-        if (!record) throw new AppError("Submit the seller's bank proof before approving manual verification.", 409);
-        if (record.mode !== "manual" || record.stage !== "manual_submitted") throw new AppError("Submit the seller's bank proof before approving manual verification.", 409);
+        if (context.organization.kycStatus !== "verified") throw new AppError("Organization KYC must be verified before bank approval", 409);
         if (!context.organization.documents?.bankProofUrl) throw new AppError("The seller bank proof is missing.", 409);
         if (String(payload.note || "").trim().length < 10) throw new AppError("A manual bank ownership review note is required", 400);
+        // Older sellers may already have uploaded proof before the manual-submit
+        // endpoint existed. Admin review can establish evidence for that proof.
+        if (!record) record = await this.repository.create(context.sellerId, context.organization.id, context.fingerprint, "manual");
+        const revokedAt = context.organization.metadata?.bankApprovalRevokedAt;
+        if (record.status === "verified" && record.stage === "manual_reviewed" &&
+            (!revokedAt || new Date(record.verified_at) > new Date(revokedAt))) {
+          // Repair organization metadata if an older approval saved only the
+          // verification row, or publication failed after the review committed.
+          await this.repository.publishResult(record);
+          return publicVerification(record);
+        }
         record = await this.repository.update(record.id, { status: "verified", stage: "manual_reviewed", verified_at: new Date(),
           reviewed_by: actor.userId || actor.sub, review_note: payload.note,
           message: "Bank proof approved manually. Live RazorpayX verification is still required before payouts." });

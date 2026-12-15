@@ -1060,7 +1060,10 @@ class AdminService {
       profile,
       actor,
     );
-    const nextStatusUpdates = { ...statusUpdates };
+    const nextStatusUpdates = {
+      ...statusUpdates,
+      ...this.sellerOrganizationService.buildStageReviewPatch(organization, statusUpdates, actor),
+    };
     if (
       nextStatusUpdates.approvalStatus === "pending_review" &&
       this.isOrganizationApprovedForSelling(organization)
@@ -1179,29 +1182,10 @@ class AdminService {
       rejectionReason: kycRejected ? payload.rejectionReason || null : null,
       verifiedBy: payload.kycStatus === "verified" ? actor.userId || null : null,
       verifiedAt: payload.kycStatus === "verified" ? new Date() : null,
-      ...(kycRejected
-        ? {
-            businessName: null,
-            displayName: null,
-            legalBusinessName: null,
-            businessType: null,
-            registrationNumber: null,
-            gstNumber: null,
-            businessWebsite: null,
-            primaryContactName: null,
-            businessAddress: null,
-            pickupAddress: null,
-            returnAddress: null,
-            supportEmail: null,
-            supportPhone: null,
-            bankDetails: null,
-            bankVerificationStatus: "not_submitted",
-            bankRejectionReason: null,
-            goLiveStatus: "pending",
-            goLiveApprovedBy: null,
-            goLiveApprovedAt: null,
-          }
-        : {}),
+      ...(kycRejected ? {
+        bankVerificationStatus: "submitted", bankRejectionReason: null,
+        goLiveStatus: "pending", goLiveApprovedBy: null, goLiveApprovedAt: null,
+      } : {}),
     };
     const onboardingState = makeSellerOnboardingState({
       sellerProfile: nextSellerProfileBase,
@@ -1222,7 +1206,7 @@ class AdminService {
     });
     await this.syncDefaultSellerOrganization(sellerId, nextSellerProfile, {
       kycStatus: payload.kycStatus,
-      ...(kycRejected ? { bankVerificationStatus: "not_submitted" } : {}),
+      ...(kycRejected ? { bankVerificationStatus: "submitted", goLiveStatus: "pending" } : {}),
       approvalStatus: kycRejected
         ? "rejected"
         : "pending_review",
@@ -1235,7 +1219,10 @@ class AdminService {
     if (payload.bankVerificationStatus === "verified") {
       const organization = await this.sellerOrganizationService.getDefaultOrOnlyOrganization(sellerId);
       if (!organization) throw new AppError("Seller bank onboarding must be completed first", 409);
-      await new BankVerificationService().assertOnboardingVerified(organization);
+      if (organization.kycStatus !== "verified") throw new AppError("Organization KYC must be verified before bank approval", 409);
+      const revokedAt = organization.metadata?.bankApprovalRevokedAt;
+      const evidence = await new BankVerificationService().assertOnboardingVerified(organization);
+      if (revokedAt && !(new Date(evidence.verified_at) > new Date(revokedAt))) throw new AppError("Review the bank proof again after its approval was reset", 409);
     }
     if (payload.bankVerificationStatus === "rejected" && !payload.bankRejectionReason) {
       throw new AppError("Bank rejection reason is required when bank verification is rejected", 400);
@@ -1267,7 +1254,6 @@ class AdminService {
         bankRejected ? payload.bankRejectionReason || null : null,
       verifiedBy: payload.bankVerificationStatus === "verified" ? actor.userId || null : currentSellerProfile.verifiedBy || null,
       verifiedAt: payload.bankVerificationStatus === "verified" ? new Date() : currentSellerProfile.verifiedAt || null,
-      ...(bankRejected ? { bankDetails: null } : {}),
     };
     const onboardingState = makeSellerOnboardingState({
       sellerProfile: nextSellerProfileBase,

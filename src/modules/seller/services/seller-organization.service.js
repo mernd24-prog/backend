@@ -603,6 +603,16 @@ class SellerOrganizationService {
       metadata,
       verificationHistory,
     };
+    if ((updates.kycStatus !== undefined && updates.kycStatus !== "verified") ||
+        (updates.bankVerificationStatus !== undefined && updates.bankVerificationStatus !== "verified")) {
+      patch.metadata.bankApprovalRevokedAt = now.toISOString();
+      patch.metadata.bankAdminApproval = null;
+    }
+    if (hasStatusUpdate && !APPROVED_STATUSES.has(String(status))) {
+      patch.goLiveStatus = ["blocked", "suspended"].includes(status) ? "blocked" : "pending";
+      patch.goLiveApprovedAt = null;
+      patch.goLiveApprovedBy = null;
+    }
     if (verificationFingerprint(existing) !== verificationFingerprint(this.mergeOrganizationPatch(existing, updates))) {
       patch.bankVerificationStatus = "submitted";
       patch.goLiveStatus = "pending";
@@ -720,8 +730,8 @@ class SellerOrganizationService {
         patch.approvalStatus = payload.bankVerificationStatus === "rejected" ? "rejected" : "pending_review";
       } else if (effectiveKycStatus === "verified") {
         if (APPROVED_STATUSES.has(String(existing.approvalStatus || ""))) {
-          patch.approvalStatus = existing.approvalStatus;
-          patch.goLiveStatus = existing.goLiveStatus === "live" ? "live" : "ready";
+          patch.approvalStatus = "pending_review";
+          patch.goLiveStatus = "ready";
         } else {
           patch.goLiveStatus = "ready";
           patch.approvalStatus = "pending_review";
@@ -747,7 +757,7 @@ class SellerOrganizationService {
 
     if (payload.goLiveStatus !== undefined) {
       if (payload.goLiveStatus === "live") {
-        const effectiveApprovalStatus = patch.approvalStatus || existing.approvalStatus;
+        const effectiveApprovalStatus = existing.approvalStatus;
         if (!APPROVED_STATUSES.has(String(effectiveApprovalStatus || ""))) {
           throw new AppError("Organization must be approved before go-live", 409, {
             approvalStatus: effectiveApprovalStatus || "pending_review",
@@ -766,9 +776,8 @@ class SellerOrganizationService {
         patch.goLiveApprovedBy = actorId;
       } else {
         patch.goLiveStatus = payload.goLiveStatus;
-        if (["blocked", "rejected"].includes(payload.goLiveStatus)) {
-          patch.approvalStatus = payload.goLiveStatus === "blocked" ? "blocked" : "rejected";
-        }
+        patch.goLiveApprovedAt = null;
+        patch.goLiveApprovedBy = null;
       }
     }
 
@@ -1509,6 +1518,10 @@ class SellerOrganizationService {
       await new BankVerificationService().assertOnboardingVerified(identityCandidate);
     } else if (normalized.bankVerificationStatus === "verified") {
       const evidence = await new BankVerificationService().assertOnboardingVerified(identityCandidate);
+      const revokedAt = identityCandidate.metadata?.bankApprovalRevokedAt;
+      if (revokedAt && !(new Date(evidence.verified_at) > new Date(revokedAt))) {
+        throw new AppError("Review the bank proof again after its approval was reset", 409);
+      }
       normalized.metadata = {
         ...identityCandidate.metadata,
         bankVerification: {
@@ -1572,9 +1585,6 @@ class SellerOrganizationService {
     if (normalized.approvalStatus === "rejected" && !normalized.rejectionReason) {
       throw new AppError("Rejection reason is required when organization is rejected", 400);
     }
-    if (normalized.bankVerificationStatus === "rejected") {
-      normalized.bankDetails = null;
-    }
     if (!review && ["approved", "active"].includes(normalized.approvalStatus) && normalized.goLiveStatus !== "live") {
       throw new AppError("Use organization go-live approval after KYC and bank verification", 409);
     }
@@ -1587,6 +1597,21 @@ class SellerOrganizationService {
     });
     await this.publishOrganizationStatusUpdate(existing, updated, actor);
     const updatedCanOperate = this.isOrganizationApprovedForBusiness(updated);
+    if (updated.isDefault) {
+      await UserModel.updateOne({ _id: sellerId }, { $set: {
+        "sellerProfile.kycStatus": updated.kycStatus,
+        "sellerProfile.bankVerificationStatus": updated.bankVerificationStatus,
+        "sellerProfile.goLiveStatus": updated.goLiveStatus,
+        "sellerProfile.goLiveApprovedAt": updated.goLiveApprovedAt || null,
+        "sellerProfile.goLiveApprovedBy": updated.goLiveApprovedBy || null,
+      } });
+    }
+    if (!updatedCanOperate) {
+      const organizations = await this.organizationRepository.listBySeller(sellerId);
+      if (!organizations.some((organization) => this.isOrganizationApprovedForBusiness(organization))) {
+        await UserModel.updateOne({ _id: sellerId, accountStatus: "active" }, { $set: { accountStatus: "pending_approval" } });
+      }
+    }
     if (updatedCanOperate) {
       const sellerAccount = await UserModel.findById(sellerId).select("accountStatus").lean();
       if (sellerAccount?.accountStatus !== "active") {

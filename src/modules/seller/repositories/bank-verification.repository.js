@@ -61,6 +61,9 @@ class BankVerificationRepository {
       const sameEvidence = org.metadata?.bankVerification?.id === record.id;
       const manuallyApproved = record.mode === "manual" && record.status === "verified" &&
         record.stage === "manual_reviewed" && record.reviewed_by;
+      const revokedAt = org.metadata?.bankApprovalRevokedAt;
+      if (record.mode === "manual" && record.status === "verified" &&
+          (org.kyc_status !== "verified" || (revokedAt && !(new Date(record.verified_at) > new Date(revokedAt))))) return;
       const publishedStatus = manuallyApproved ? "verified"
         : sameEvidence && ["verified", "rejected"].includes(org.bank_verification_status)
           ? org.bank_verification_status
@@ -70,10 +73,14 @@ class BankVerificationRepository {
         metadata: trx.raw("COALESCE(metadata, '{}'::jsonb) || ?::jsonb", [JSON.stringify({ bankVerification: {
           id: record.id, status: record.status, message: record.message, beneficiaryName: record.beneficiary_name,
           bankFingerprint: record.bank_fingerprint, verifiedAt: record.verified_at, mode: record.mode, stage: record.stage,
-        } })]),
+        }, ...(manuallyApproved ? { bankAdminApproval: {
+          verificationId: record.id,
+          approvedBy: record.reviewed_by,
+          approvedAt: record.verified_at,
+        } } : {}) })]),
         updated_at: trx.fn.now(),
       });
-      if (previousStatus !== record.status || org.metadata?.bankVerification?.id !== record.id) {
+      if (previousStatus !== record.status || org.metadata?.bankVerification?.id !== record.id || org.bank_verification_status !== publishedStatus) {
         await new OutboxRepository().enqueue(trx, makeEvent(DOMAIN_EVENTS.SELLER_BANK_VERIFICATION_UPDATED_V1, {
           sellerId: record.seller_id, organizationId: record.organization_id, verificationId: record.id,
           status: record.status, message: record.message, accountNumberLast4: org.bank_details.accountNumber.slice(-4),

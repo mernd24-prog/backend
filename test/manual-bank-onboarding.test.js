@@ -30,7 +30,7 @@ const { verificationFingerprint } = require("../src/shared/domain/bank-verificat
 
 function setup() {
   const organization = {
-    id: "org-1", sellerId: "seller-1", legalBusinessName: "Example Business", pan: "ABCDE1234F",
+    id: "org-1", sellerId: "seller-1", kycStatus: "verified", legalBusinessName: "Example Business", pan: "ABCDE1234F",
     bankDetails: { accountHolderName: "Example Business", accountNumber: "12345678901", ifscCode: "ABCD0123456", bankName: "Example Bank" },
     documents: { bankProofUrl: "https://example.test/bank-proof.pdf" },
   };
@@ -102,6 +102,23 @@ test("bank or legal identity changes cannot reuse a manual approval", async () =
   assert.equal((await service.status({}, actor)).status, "not_submitted");
 });
 
+test("admin can approve previously uploaded proof without a manual submission record", async () => {
+  const { service, organization, records, actor } = setup();
+  const approved = await service.review({ action: "manual_approve", note: "Checked uploaded cheque and account ownership" }, actor.userId, { userId: "admin-1" });
+  assert.equal(approved.status, "verified");
+  assert.equal(records.length, 1);
+  assert.equal(records[0].reviewed_by, "admin-1");
+  assert.equal((await service.assertOnboardingVerified(organization)).mode, "manual");
+});
+
+test("admin approval without proof or a meaningful note cannot create evidence", async () => {
+  const { service, organization, records, actor } = setup();
+  await assert.rejects(service.review({ action: "manual_approve", note: "short" }, actor.userId, { userId: "admin-1" }), /review note/);
+  delete organization.documents.bankProofUrl;
+  await assert.rejects(service.review({ action: "manual_approve", note: "Checked ownership document" }, actor.userId, { userId: "admin-1" }), /proof is missing/);
+  assert.equal(records.length, 0);
+});
+
 test("live approval path remains available and still requires provider evidence", async () => {
   const { service, organization, records } = setup();
   records.push({ id: "live-1", organization_id: organization.id, bank_fingerprint: verificationFingerprint(organization), mode: "live", status: "verified", fund_account_id: "fa_real", validation_id: "fav_real" });
@@ -128,7 +145,7 @@ test("SQL publication keeps submission pending and marks only admin-reviewed pro
   let patch;
   const org = { id: organization.id, seller_id: organization.sellerId,
     bank_details: organization.bankDetails, legal_business_name: organization.legalBusinessName,
-    pan: organization.pan, metadata: {}, bank_verification_status: "submitted" };
+    pan: organization.pan, kyc_status: "verified", metadata: {}, bank_verification_status: "submitted" };
   const trx = () => ({
     where() { return this; }, forUpdate() { return this; },
     first: async () => org,
@@ -150,4 +167,45 @@ test("SQL publication keeps submission pending and marks only admin-reviewed pro
   assert.equal(JSON.parse(patch.metadata.bindings[0]).bankVerification.stage, "manual_submitted");
   await repository.publishResult({ ...record, status: "verified", stage: "manual_reviewed", reviewed_by: "admin-1" });
   assert.equal(patch.bank_verification_status, "verified");
+  const metadata = JSON.parse(patch.metadata.bindings[0]);
+  assert.equal(metadata.bankAdminApproval.verificationId, record.id);
+  assert.equal(metadata.bankAdminApproval.approvedBy, "admin-1");
+  patch = null;
+  org.kyc_status = "rejected";
+  await repository.publishResult({ ...record, status: "verified", stage: "manual_reviewed", reviewed_by: "admin-1" });
+  assert.equal(patch, null, "old approval cannot override rejected KYC");
+  org.kyc_status = "verified";
+  org.metadata = { bankApprovalRevokedAt: "2021-01-01T00:00:00Z" };
+  await repository.publishResult({ ...record, status: "verified", stage: "manual_reviewed", reviewed_by: "admin-1", verified_at: "2020-01-01T00:00:00Z" });
+  assert.equal(patch, null, "old approval cannot override a later reset");
+});
+
+test("repeating an already approved manual review republishes organization approval metadata", async () => {
+  const { service, actor } = setup();
+  let publications = 0;
+  service.repository.publishResult = async () => { publications += 1; };
+  const payload = { action: "manual_approve", note: "Reviewed uploaded proof and ownership" };
+  await service.review(payload, actor.userId, { userId: "admin-1" });
+  await service.review(payload, actor.userId, { userId: "admin-1" });
+  assert.equal(publications, 2);
+});
+
+
+test("admin bank approval requires approved KYC without changing manual submission", async () => {
+  const { service, actor, organization, records } = setup();
+  organization.kycStatus = "rejected";
+  await service.submitManual({}, actor);
+  assert.equal(records[0].stage, "manual_submitted");
+  await assert.rejects(service.review({ action: "manual_approve", note: "Reviewed account ownership" }, actor.userId, { userId: "admin-1" }), /KYC must be verified/);
+  assert.equal(records[0].status, "review_required");
+});
+
+test("a reset bank approval requires a fresh admin decision", async () => {
+  const { service, actor, organization, records } = setup();
+  await service.review({ action: "manual_approve", note: "Reviewed account ownership" }, actor.userId, { userId: "admin-1" });
+  records[0].verified_at = new Date("2020-01-01");
+  organization.metadata = { bankApprovalRevokedAt: "2021-01-01T00:00:00Z" };
+  await service.review({ action: "manual_approve", note: "Reviewed proof again after reset" }, actor.userId, { userId: "admin-2" });
+  assert.equal(records[0].reviewed_by, "admin-2");
+  assert.ok(records[0].verified_at > new Date(organization.metadata.bankApprovalRevokedAt));
 });

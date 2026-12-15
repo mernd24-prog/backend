@@ -1,5 +1,6 @@
 const Joi = require("joi");
 const express = require("express");
+const { rateLimit } = require("express-rate-limit");
 const { SellerController } = require("../controllers/seller.controller");
 const { catchErrors } = require("../../../shared/middleware/catch-errors");
 const { authenticate, authenticatePendingSeller } = require("../../../shared/middleware/authenticate");
@@ -55,7 +56,6 @@ const sellerRoutes = express.Router();
 const sellerController = new SellerController();
 // Live bank verification is temporarily disabled. Onboarding uses manual proof review.
 // Restore the schema import and limiter together if this endpoint is re-enabled.
-// const { rateLimit } = require("express-rate-limit");
 // const bankVerificationLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10,
 //   keyGenerator: (req) => String(req.auth.sub), standardHeaders: "draft-7", legacyHeaders: false });
 // sellerRoutes.post("/onboarding/bank/verify", authenticatePendingSeller,
