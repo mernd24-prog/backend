@@ -719,6 +719,8 @@ class AuthService {
 
       await measure("verifyOtp", () => this.verifyOtp({ email, otp, purpose: "registration" }, requestContext));
       const registrationData = JSON.parse(registrationDataStr);
+      const deliveryData = await redis.get(`${this.makeOtpKey(email, "registration")}:delivery`);
+      const registrationDelivery = deliveryData ? JSON.parse(deliveryData) : null;
       const [, passwordHash] = await Promise.all([
         measure("identityCheck", () => this.assertSignupIdentityAvailable(registrationData, requestContext)),
         measure("passwordHash", () => hashText(registrationData.password)),
@@ -736,6 +738,8 @@ class AuthService {
         profile: registrationData.profile,
         referralCode: this.makeReferralCode(registrationData.profile.firstName),
         emailVerified: true,
+        phoneVerified: Boolean(registrationDelivery?.phoneVerified &&
+          this.normalizeSignupPhone(registrationDelivery.phone) === this.normalizeSignupPhone(registrationData.phone)),
         accountStatus: isSeller ? "pending_approval" : "active",
         ...(isSeller ? { sellerProfile: this.makeInitialSellerProfile(registrationData) } : {}),
         authProviders: [],
@@ -854,6 +858,7 @@ class AuthService {
         id: user.id,
         email: user.email,
         phone: user.phone || "",
+        phoneVerified: Boolean(user.phoneVerified),
         role: user.role,
         profile: {
           firstName: user.profile?.firstName || "",
@@ -2229,6 +2234,7 @@ class AuthService {
     const otpKey = this.makeOtpKey(otpIdentifier, purpose);
 
     // Store OTP in Redis with 10 minute expiration
+    if (purpose === "registration") await redis.del(`${otpKey}:delivery`);
     await redis.setex(otpKey, 600, otp);
 
     let delivery = null;
@@ -2391,6 +2397,13 @@ class AuthService {
           purpose,
         });
         deliveryMode = isStaticOtp ? "static" : "third_party_email";
+      }
+      if (purpose === "registration") {
+        await redis.setex(`${otpKey}:delivery`, 600, JSON.stringify({
+          phone: mobileNumber,
+          phoneVerified: !isStaticOtp && !delivery?.testMode &&
+            ["third_party_sms", "third_party_whatsapp", "third_party_sms_and_email"].includes(deliveryMode),
+        }));
       }
     } catch (error) {
       await Promise.all([

@@ -42,7 +42,7 @@ class SellerController {
 
   stageKycDocuments = async (req, res) => {
     const sellerId = this.sellerService.getSellerId(getCurrentUser(req));
-    res.status(202).json(okResponse(await kycDocumentService.stage(req.body.documents, sellerId)));
+    res.status(202).json(okResponse(await kycDocumentService.stage(req.body.documents, sellerId, req.body.identity)));
   };
 
   kycDocumentStatus = async (req, res) => {

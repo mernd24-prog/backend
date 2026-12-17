@@ -7,15 +7,18 @@ const source = fs.readFileSync(require.resolve('../src/modules/seller/services/k
 const sandbox = { module: { exports: {} }, Buffer, Date, Map,
   require: name => {
     if (name === 'node:crypto') return require('node:crypto');
+    if (name.endsWith('logger')) return { logger: { warn() {} } };
     if (name.endsWith('app-error')) return { AppError };
     if (name.endsWith('kyc-document.model')) return { KycDocumentModel: {} };
+    if (name === './document-ocr-rules') return require('../src/modules/seller/services/document-ocr-rules');
+    if (name === './document-ocr.service') return { verifyDocument: async () => ({ status: 'manual_review' }) };
     if (name.endsWith('storage-service')) return { storageService: {} };
     return { createQueue: () => ({}) };
   },
 };
 vm.runInNewContext(source, sandbox);
 const { KycDocumentService } = sandbox.module.exports;
-function setup() {
+function setup({ verify = async () => ({ status: 'manual_review' }) } = {}) {
   const records = new Map(), jobs = new Map();
   const filter = (record, query) => Object.entries(query).every(([key, value]) => {
     if (key === 'updatedAt') return true;
@@ -42,7 +45,7 @@ function setup() {
     uploadDocument: async () => { uploads++; return { secure_url: 'https://storage.example/card.jpg' }; },
   };
   const queue = { add: async (name, data, opts) => jobs.set(opts.jobId, { data, opts, attemptsMade: 0 }), getJob: async id => jobs.get(id) };
-  return { service: new KycDocumentService({ model, storage, queueFactory: () => queue }), records, jobs, storage, uploads: () => uploads };
+  return { service: new KycDocumentService({ model, storage, queueFactory: () => queue, verify }), records, jobs, storage, queue, uploads: () => uploads };
 }
 const payload = { panDocumentUrl: { contentBase64: Buffer.from('sample').toString('base64'), mimeType: 'image/jpeg' } };
 async function stage(context) {
@@ -104,4 +107,49 @@ test('document IDs are opt-in to KYC submit validation', () => {
   const input = { panDocumentUrl: { documentId: require('node:crypto').randomUUID() } };
   assert.ok(makeKycDocumentsSchema(['panDocumentUrl']).validate(input).error);
   assert.equal(makeKycDocumentsSchema(['panDocumentUrl'], { allowDocumentIds: true }).validate(input).error, undefined);
+});
+
+test('OCR stays out of upload acknowledgement and unreadable text goes to manual review', async () => {
+  let scans = 0;
+  const context = setup({ verify: async () => { scans++; return { status: 'manual_review' }; } });
+  const id = await stage(context);
+  assert.equal(scans, 0);
+  await context.service.process(context.jobs.get(id));
+  assert.equal(scans, 1);
+  const state = await context.service.status(id, 'seller-1');
+  assert.equal(state.status, 'ready');
+  assert.equal(state.verificationStatus, 'manual_review');
+  assert.ok(!JSON.stringify(state).includes('numberHashes'));
+});
+test('clear identity mismatch fails immediately without upload; submission rechecks changed numbers', async () => {
+  const { inspectIdentityText } = require('../src/modules/seller/services/document-ocr-rules');
+  const verify = async () => inspectIdentityText('INCOME TAX DEPARTMENT ABCDE1234F', 'panDocumentUrl');
+  const context = setup({ verify });
+  const response = await context.service.stage(payload, 'seller-1', { panNumber: 'ZYXWV9876A' });
+  const id = response.documents.panDocumentUrl.documentId;
+  await context.service.process(context.jobs.get(id));
+  assert.equal(context.uploads(), 0);
+  assert.equal((await context.service.status(id, 'seller-1')).status, 'failed');
+  const matched = setup({ verify });
+  const matchedId = await stage(matched);
+  await matched.service.process(matched.jobs.get(matchedId));
+  await assert.rejects(matched.service.resolveReferences({ panDocumentUrl: { documentId: matchedId } }, 'seller-1', { panNumber: 'ZYXWV9876A' }), error => error.code === 'DOCUMENT_IDENTITY_MISMATCH');
+});
+
+test('slow/unavailable queue does not hold the saved-document acknowledgement', async () => {
+  const context = setup();
+  context.queue.add = () => new Promise(() => {});
+  const id = await stage(context);
+  assert.equal(context.records.get(id).status, 'queued');
+  assert.equal(context.uploads(), 0);
+  assert.ok(!JSON.stringify(await context.service.status(id, 'seller-1')).includes('expectedIdentity'));
+});
+
+test('saved staged URLs and legacy inline uploads still enforce number matching on the backend', async () => {
+  const { inspectIdentityText } = require('../src/modules/seller/services/document-ocr-rules');
+  const context = setup({ verify: async () => inspectIdentityText('INCOME TAX DEPARTMENT ABCDE1234F', 'panDocumentUrl') });
+  const id = await stage(context);
+  await context.service.process(context.jobs.get(id));
+  await assert.rejects(context.service.resolveReferences({ panDocumentUrl: 'https://storage.example/card.jpg' }, 'seller-1', { panNumber: 'ZYXWV9876A' }), error => error.code === 'DOCUMENT_IDENTITY_MISMATCH');
+  await assert.rejects(context.service.verifyInlineDocuments(payload, { panNumber: 'ZYXWV9876A' }), error => error.code === 'DOCUMENT_IDENTITY_MISMATCH');
 });

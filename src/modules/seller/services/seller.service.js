@@ -7,6 +7,7 @@ const { KYC_STATUS } = require("../../../shared/domain/commerce-constants");
 const { AppError } = require("../../../shared/errors/app-error");
 const { auditService } = require("../../../shared/logger/audit.service");
 const { logger } = require("../../../shared/logger/logger");
+const { createQueue } = require("../../../shared/queues/queue-factory");
 const { hashText } = require("../../../shared/tools/hash");
 const { ROLES } = require("../../../shared/constants/roles");
 const { DEFAULT_SELLER_MODULES, cleanModuleName } = require("../../../shared/auth/module-access");
@@ -27,6 +28,8 @@ const {
   hasCompleteSellerProfile: hasCompleteSellerProfileForOnboarding,
   getSellerOnboardingStatus,
 } = require("../../../shared/domain/seller-onboarding");
+let profileSyncQueue;
+const getProfileSyncQueue = () => profileSyncQueue || (profileSyncQueue = createQueue("seller-profile-sync"));
 const { sellerOrganizationService } = require("./seller-organization.service");
 const { UserModel } = require("../../user/models/user.model");
 const { env } = require("../../../config/env");
@@ -676,14 +679,15 @@ class SellerService {
 
   async syncDefaultOrganizationFromProfile(sellerId, sellerProfile = {}, user = {}, actor = {}, overrides = {}) {
     if (!sellerId) return null;
-    const organization = actor.organizationId
+    const organization = overrides.existingOrganization
+      || (actor.organizationId
       ? await sellerOrganizationService.assertOrganizationForSeller(sellerId, actor.organizationId)
       : await sellerOrganizationService.ensureDefaultOrganizationForSeller(
       sellerId,
       sellerProfile,
       actor,
-    );
-    const { metadata: overrideMetadata, ...statusOverrides } = overrides || {};
+    ));
+    const { metadata: overrideMetadata, existingOrganization: _existingOrganization, ...statusOverrides } = overrides || {};
 
     const nextStatus = {
       ...(sellerProfile.kycStatus ? { kycStatus: sellerProfile.kycStatus } : {}),
@@ -790,8 +794,7 @@ class SellerService {
 
   async submitKyc(payload, actor) {
     const sellerId = this.getSellerId(actor);
-    payload = { ...payload, documents: await kycDocumentService.resolveReferences(payload.documents, sellerId) };
-    const sellerName = await this.getSellerAlertName(sellerId);
+    payload = { ...payload, documents: await kycDocumentService.resolveReferences(payload.documents, sellerId, payload) };
     const normalizedPayload = {
       ...payload,
       panNumber: sellerOrganizationService.normalizeCode(payload.panNumber),
@@ -799,30 +802,37 @@ class SellerService {
       aadhaarNumber: sellerOrganizationService.normalizeDigits(payload.aadhaarNumber),
       bankDetails: sellerOrganizationService.normalizeBankDetails(payload.bankDetails || {}),
     };
-    const currentSellerGstinOrganization = normalizedPayload.gstNumber
-      ? await sellerOrganizationService.organizationRepository.findByGstinForSeller(
-          sellerId,
-          normalizedPayload.gstNumber,
-        )
-      : null;
-    await sellerOrganizationService.assertNoIdentityConflicts(
-      {
-        gstin: normalizedPayload.gstNumber,
-        pan: normalizedPayload.panNumber,
-      },
-      {
-        sellerId,
-        organizationId: currentSellerGstinOrganization?.id || null,
-        panVerifiedOnly: true,
-        ignoreMissingSellerConflicts: true,
-        fieldMap: {
-          gstin: "gstNumber",
-          pan: "panNumber",
+    // These reads do not depend on one another; avoid serial database latency
+    // before the cached/provider verification branch begins.
+    const [sellerName, currentSellerGstinOrganization, existingKyc] = await Promise.all([
+      this.getSellerAlertName(sellerId),
+      normalizedPayload.gstNumber
+        ? sellerOrganizationService.organizationRepository.findByGstinForSeller(
+            sellerId,
+            normalizedPayload.gstNumber,
+          )
+        : null,
+      this.sellerRepository.findKycBySellerId(sellerId),
+    ]);
+    await Promise.all([
+      sellerOrganizationService.assertNoIdentityConflicts(
+        {
+          gstin: normalizedPayload.gstNumber,
+          pan: normalizedPayload.panNumber,
         },
-      },
-    );
-    await this.assertAadhaarAvailableForSeller(sellerId, normalizedPayload.aadhaarNumber);
-    const existingKyc = await this.sellerRepository.findKycBySellerId(sellerId);
+        {
+          sellerId,
+          organizationId: currentSellerGstinOrganization?.id || null,
+          panVerifiedOnly: true,
+          ignoreMissingSellerConflicts: true,
+          fieldMap: {
+            gstin: "gstNumber",
+            pan: "panNumber",
+          },
+        },
+      ),
+      this.assertAadhaarAvailableForSeller(sellerId, normalizedPayload.aadhaarNumber),
+    ]);
     if (
       env.apitxt.aadhaarOtpFlowEnabled &&
       this.kycVerificationService.enabled &&
@@ -854,7 +864,7 @@ class SellerService {
     // Uploading the already validated documents does not depend on PAN/GST
     // verification. Start it in parallel so Cloudinary/storage latency is
     // hidden behind the provider request instead of extending KYC latency.
-    const documentsPromise = this.uploadKycDocuments(payload.documents || {}, actor)
+    const documentsPromise = this.uploadKycDocuments(payload.documents || {}, actor, normalizedPayload)
       .then((documents) => ({ documents }))
       .catch((error) => ({ error }));
 
@@ -1511,8 +1521,9 @@ class SellerService {
     };
   }
 
-  async uploadKycDocuments(documents = {}, actor) {
+  async uploadKycDocuments(documents = {}, actor, identity = {}) {
     const sellerId = this.getSellerId(actor);
+    await kycDocumentService.verifyInlineDocuments(documents, identity);
     return this.storageService.uploadKycDocuments(documents, {
       ownerType: "sellers",
       ownerId: sellerId,
@@ -1541,17 +1552,25 @@ class SellerService {
     if (submitOnboarding === false) {
       nextProfile.onboardingSubmittedAt = null;
     }
-    await sellerOrganizationService.assertNoIdentityConflicts(nextProfile, {
-      sellerId,
-      organizationId: existingOrg?.id || null,
-      aadhaarVerifiedOnly: true,
-      panVerifiedOnly: true,
-      ignoreMissingSellerConflicts: true,
-      fieldMap: {
-        gstin: "gstNumber",
-        pan: "panNumber",
-      },
-    });
+    const normalizeIdentity = value => String(value || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const identityChanged = [
+      [nextProfile.gstNumber, existingOrg?.gstin],
+      [nextProfile.panNumber, existingOrg?.pan],
+      [nextProfile.aadhaarNumber, existingOrg?.aadhaarNumber],
+    ].some(([next, current]) => normalizeIdentity(next) !== normalizeIdentity(current));
+    if (identityChanged) {
+      await sellerOrganizationService.assertNoIdentityConflicts(nextProfile, {
+        sellerId,
+        organizationId: existingOrg?.id || null,
+        aadhaarVerifiedOnly: true,
+        panVerifiedOnly: true,
+        ignoreMissingSellerConflicts: true,
+        fieldMap: {
+          gstin: "gstNumber",
+          pan: "panNumber",
+        },
+      });
+    }
     if (
       this.hasCompleteBankDetails(nextProfile.bankDetails) &&
       !["verified", "submitted"].includes(nextProfile.bankVerificationStatus)
@@ -1561,8 +1580,8 @@ class SellerService {
     }
     if (submitOnboarding) {
       const bankOrganization = existingOrg;
-      if (!bankOrganization || verificationFingerprint(bankOrganization) !== verificationFingerprint(nextProfile)) {
-        throw new AppError("Save and verify bank ownership for the current legal business identity before submitting onboarding", 409);
+      if (!bankOrganization) {
+        throw new AppError("Save bank details before submitting onboarding", 409);
       }
       const bankRecord = await new BankVerificationService().assertOnboardingVerified(bankOrganization, { allowPendingManual: true });
       const alreadyApproved = bankOrganization.bankVerificationStatus === "verified" &&
@@ -1580,9 +1599,38 @@ class SellerService {
     }
     const nextProfileWithOnboarding = this.withOnboardingState(nextProfile, kycRecord, existingSeller);
     const updatedSeller = await this.sellerRepository.updateSellerProfile(sellerId, nextProfileWithOnboarding);
-    await this.syncDefaultOrganizationFromProfile(sellerId, nextProfileWithOnboarding, existingSeller, actor);
+    if (submitOnboarding === false) {
+      // The seller profile is the response-critical write. Organization mirror
+      // synchronization is durable background work and does not block Step 2.
+      getProfileSyncQueue().add("sync", {
+        sellerId,
+        actor: {
+          userId: actor.userId || actor.sub || sellerId,
+          sub: actor.sub || null,
+          role: actor.role,
+          organizationId: actor.organizationId || null,
+        },
+      }, { jobId: `seller-profile-sync:${sellerId}`, removeOnComplete: 1000, removeOnFail: 1000 })
+        .catch(error => logger.warn({ err: error, sellerId }, "Seller organization sync queued for recovery"));
+    } else {
+      await this.syncDefaultOrganizationFromProfile(sellerId, nextProfileWithOnboarding, existingSeller, actor, {
+        existingOrganization: existingOrg,
+      });
+    }
 
     return updatedSeller?.sellerProfile || null;
+  }
+
+  async processProfileSync(job) {
+    const sellerId = String(job.data.sellerId);
+    const seller = await this.sellerRepository.findSellerById(sellerId);
+    if (!seller) return null;
+    return this.syncDefaultOrganizationFromProfile(
+      sellerId,
+      seller.sellerProfile || {},
+      seller,
+      job.data.actor || { userId: sellerId, sub: sellerId, role: ROLES.SELLER },
+    );
   }
 
   async getProfile(actor) {
@@ -2700,4 +2748,5 @@ class SellerService {
   }
 }
 
-module.exports = { SellerService };
+const sellerService = new SellerService();
+module.exports = { SellerService, sellerService };

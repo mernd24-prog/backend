@@ -33,6 +33,10 @@ class BankVerificationRepository {
   find(organizationId, fingerprint, mode) {
     return knex("seller_bank_verifications").where({ organization_id: organizationId, bank_fingerprint: fingerprint, mode }).first();
   }
+  findLatestManual(organizationId) {
+    return knex("seller_bank_verifications").where({ organization_id: organizationId, mode: "manual" })
+      .orderBy("created_at", "desc").first();
+  }
 
   findByValidationId(validationId) {
     return knex("seller_bank_verifications").where({ validation_id: validationId }).first();

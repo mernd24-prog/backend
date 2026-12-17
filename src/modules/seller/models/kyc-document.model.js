@@ -9,6 +9,9 @@ const schema = new mongoose.Schema({
   fileName: String,
   url: String,
   error: String,
+  verificationStatus: { type: String, enum: ['matched', 'manual_review', 'not_required'] },
+  expectedIdentity: { type: Object, select: false },
+  identityResult: { type: Object, select: false },
   expiresAt: Date,
 }, { timestamps: true });
 schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

@@ -41,6 +41,7 @@ function registerWorkers() {
   });
   workers = [
     createWorker("kyc-documents", job => require("../modules/seller/services/kyc-document.service").kycDocumentService.process(job), { concurrency: 2 }),
+    createWorker("seller-profile-sync", job => require("../modules/seller/services/seller.service").sellerService.processProfileSync(job), { concurrency: 2 }),
     campaignWorker,
     bulkWorker,
     createWorker(
@@ -129,6 +130,7 @@ async function closeWorkers() {
   workers = [];
   registered = false;
   await Promise.allSettled(activeWorkers.map((worker) => worker.close()));
+  await require('../modules/seller/services/document-ocr.service').closeDocumentOcr();
 }
 
 module.exports = { registerWorkers, closeWorkers };

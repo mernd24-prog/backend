@@ -311,6 +311,10 @@ const precheckPanSchema = Joi.object({
 const uploadSellerKycDocumentsSchema = Joi.object({
   body: Joi.object({
     documents: makeKycDocumentsSchema(sellerKycDocumentKeys).min(1).required(),
+    identity: Joi.object({
+      panNumber: Joi.string().uppercase().pattern(panPattern).allow(''),
+      aadhaarNumber: Joi.string().pattern(aadhaarPattern).allow(''),
+    }),
   }).required(),
   query: Joi.object({}).required(),
   params: Joi.object({}).required(),
@@ -465,7 +469,8 @@ const verifySellerBankSchema = Joi.object({
   query: Joi.object({}).required(), params: Joi.object({}).required(),
 });
 const manualSellerBankSchema = Joi.object({
-  body: Joi.object({ organizationId: Joi.string().guid({ version: "uuidv4" }) }).required(),
+  body: Joi.object({ organizationId: Joi.string().guid({ version: "uuidv4" }), bankDetails: sellerOrganizationBankSchema,
+    bankProofUrl: Joi.string().uri({ scheme: ["http", "https"] }).allow("", null), }).required(),
   query: Joi.object({}).required(), params: Joi.object({}).required(),
 });
 const sellerBankStatusSchema = Joi.object({
