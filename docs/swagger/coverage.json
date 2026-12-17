@@ -1,0 +1,437 @@
+{
+  "registrations": 920,
+  "documentedOperations": 864,
+  "validatedRegistrations": 814,
+  "routeFiles": [
+    "src/modules/admin/routes/admin.routes.js",
+    "src/modules/admin/routes/ca-analytics.routes.js",
+    "src/modules/admin/routes/commerce-settings.routes.js",
+    "src/modules/admin/routes/common-management.routes.js",
+    "src/modules/admin/routes/operations-report.routes.js",
+    "src/modules/analytics/routes/analytics.routes.js",
+    "src/modules/auth/routes/auth.routes.js",
+    "src/modules/cancellation/routes/cancellation.routes.js",
+    "src/modules/cart/routes/cart.routes.js",
+    "src/modules/cms/routes/cms.routes.js",
+    "src/modules/deal/routes/deal.routes.js",
+    "src/modules/delivery/routes/admin-shipping.routes.js",
+    "src/modules/delivery/routes/delivery.routes.js",
+    "src/modules/delivery/routes/shipping-profiles.routes.js",
+    "src/modules/home/routes/home.routes.js",
+    "src/modules/inventory/routes/admin-inventory.routes.js",
+    "src/modules/loyalty/routes/loyalty.routes.js",
+    "src/modules/notification/routes/notification-preference.routes.js",
+    "src/modules/notification/routes/notification.routes.js",
+    "src/modules/order/routes/order.routes.js",
+    "src/modules/payment/routes/payment.routes.js",
+    "src/modules/platform/routes/platform.routes.js",
+    "src/modules/pricing/routes/dynamic-pricing.routes.js",
+    "src/modules/pricing/routes/pricing.routes.js",
+    "src/modules/product/routes/product.routes.js",
+    "src/modules/rbac/routes/rbac.routes.js",
+    "src/modules/recommendation/routes/recommendation.routes.js",
+    "src/modules/referral/routes/referral-admin.routes.js",
+    "src/modules/referral/routes/referral-mobile.routes.js",
+    "src/modules/returns/routes/return.routes.js",
+    "src/modules/seller/routes/commission.routes.js",
+    "src/modules/seller/routes/seller.routes.js",
+    "src/modules/stock-notification/routes/stock-notification.routes.js",
+    "src/modules/subscription/routes/subscription.routes.js",
+    "src/modules/support/routes/admin-support.routes.js",
+    "src/modules/support/routes/support.routes.js",
+    "src/modules/tax/routes/tax.routes.js",
+    "src/modules/user/routes/user.routes.js",
+    "src/modules/wallet/routes/wallet.routes.js",
+    "src/modules/warranty/routes/warranty.routes.js",
+    "src/modules/whatsapp-support/routes/whatsapp-support.routes.js",
+    "src/shared/routes/file-uploader.routes.js",
+    "src/shared/routes/meta.routes.js",
+    "src/shared/routes/search.routes.js"
+  ],
+  "unmountedRouteFiles": [],
+  "collisions": [
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/categories",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/categories/{categoryKey}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/categories",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/categories/{categoryKey}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/categories/{categoryKey}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/brands",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/brands/{brandId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/brands",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/brands/approval",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/brands/{brandId}/approval",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/brands/{brandId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/brands/{brandId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/hsn-codes",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/hsn-codes/{hsnCode}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/hsn-codes",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/hsn-codes/{hsnCode}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/hsn-codes/{hsnCode}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/common/countries",
+      "first": "src/modules/admin/routes/admin.routes.js",
+      "later": "src/modules/admin/routes/common-management.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/common/states",
+      "first": "src/modules/admin/routes/admin.routes.js",
+      "later": "src/modules/admin/routes/common-management.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/common/cities",
+      "first": "src/modules/admin/routes/admin.routes.js",
+      "later": "src/modules/admin/routes/common-management.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/catalog-prefill",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/categories",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/categories",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/categories/{categoryKey}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/categories/{categoryKey}/attributes",
+      "first": "src/modules/admin/routes/admin.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/categories/{categoryKey}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/categories/{categoryKey}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/hsn-codes",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/hsn-codes",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/hsn-codes/{hsnCode}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/hsn-codes/{hsnCode}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/hsn-codes/{hsnCode}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/product-reviews",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/product-review-summaries",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/product-review-summaries/{productId}/reviews",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/product-reviews/bulk-action",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/product-reviews/{reviewId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/product-reviews/{reviewId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/brands",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/brands",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/brands/approval",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/brands/{brandId}/approval",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/brands/{brandId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/brands/{brandId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/brands/{brandId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/batches",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/batches",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/batches/{batchId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/batches/{batchId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/product-options",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/product-options",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/product-options/{optionId}/approval",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/product-options/{optionId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/product-options/{optionId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/product-option-values",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/product-option-values",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/product-option-values/{optionValueId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/product-option-values/{optionValueId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/collections",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "get",
+      "path": "/api/v1/admin/platform/collections/{collectionId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "post",
+      "path": "/api/v1/admin/platform/collections",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "patch",
+      "path": "/api/v1/admin/platform/collections/{collectionId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    },
+    {
+      "method": "delete",
+      "path": "/api/v1/admin/platform/collections/{collectionId}",
+      "first": "src/modules/platform/routes/platform.routes.js",
+      "later": "src/modules/admin/routes/admin.routes.js"
+    }
+  ],
+  "limitations": [
+    "Responses are intentionally unconstrained where no machine-readable response contract exists.",
+    "Serializable Joi rules are retained in x-joi and x-validation; executable custom validators require source review.",
+    "Inline controller/service validation and business rules require manual review."
+  ]
+}

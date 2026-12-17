@@ -1,3 +1,4 @@
+const { allocateItemShipping, selectedItemComponent } = require("../../../shared/domain/item-money-allocation");
 const { withOrderActionLock, assertNoActiveRequests } = require("../../../shared/domain/order-action-guard");
 const { selectOrderItems } = require("../../../shared/domain/order-request-lock");
 const crypto = require("crypto");
@@ -217,19 +218,13 @@ class CancellationService {
 
   calculateRefund(order, items, payment, fullCancellation = false, additionalRefundAmount = 0) {
     const itemRefundAmount = this.round(items.reduce((sum, item) => sum + item.refundAmount, 0));
-    const itemBase = items.reduce((sum, item) => sum + item.itemAmount, 0);
-    const proportion = Number(order.subtotal_amount || 0) > 0
-      ? Math.min(itemBase / Number(order.subtotal_amount), 1)
-      : 0;
     const refundAmount = this.round(
       itemRefundAmount +
-      Number(order.cod_charge_amount || 0) * proportion +
+      selectedItemComponent(order, items, Number(order.cod_charge_amount || 0)) +
       Number(additionalRefundAmount || 0),
     );
     const walletRefundAmount = this.round(Math.min(
-      fullCancellation
-        ? Number(order.wallet_discount_amount || 0)
-        : Number(order.wallet_discount_amount || 0) * proportion,
+      selectedItemComponent(order, items, Number(order.wallet_discount_amount || 0)),
       refundAmount,
     ));
     const captured = payment?.status === PAYMENT_STATUS.CAPTURED || order.payment_status === PAYMENT_STATUS.CAPTURED;
@@ -278,16 +273,10 @@ class CancellationService {
     const shippingRefundEnabled = merchantFaultScenario || componentPolicies.shipping?.[scenario] === true;
     const platformFeeRefundEnabled = merchantFaultScenario || componentPolicies.platformFee?.[scenario] === true;
     const shippingRefundAmount = shippingRefundEnabled
-      ? fullCancellation
-        ? this.round(order.shipping_fee_amount || order.summary?.shippingFeeAmount || 0)
-        : this.getCompletedSellerGroupShippingAmount(order, items)
-      : 0;
-    const itemBase = items.reduce((sum, item) => sum + Number(item.itemAmount || 0), 0);
-    const proportion = Number(order.subtotal_amount || 0) > 0
-      ? Math.min(itemBase / Number(order.subtotal_amount), 1)
+      ? this.getSelectedItemShippingAmount(order, items)
       : 0;
     const platformFeeRefundAmount = platformFeeRefundEnabled
-      ? this.round(this.getCustomerPlatformFeeAmount(order) * proportion)
+      ? this.getSelectedItemPlatformFeeAmount(order, items)
       : 0;
     const refund = this.calculateRefund(
       order,
@@ -422,16 +411,10 @@ class CancellationService {
     const shippingRefundEnabled = merchantFaultScenario || componentPolicies.shipping?.[scenario] === true;
     const platformFeeRefundEnabled = merchantFaultScenario || componentPolicies.platformFee?.[scenario] === true;
     const shippingRefundAmount = shippingRefundEnabled
-      ? fullCancellation
-        ? this.round(order.shipping_fee_amount || order.summary?.shippingFeeAmount || 0)
-        : this.getCompletedSellerGroupShippingAmount(order, items)
-      : 0;
-    const itemBase = items.reduce((sum, item) => sum + Number(item.itemAmount || 0), 0);
-    const proportion = Number(order.subtotal_amount || 0) > 0
-      ? Math.min(itemBase / Number(order.subtotal_amount), 1)
+      ? this.getSelectedItemShippingAmount(order, items)
       : 0;
     const platformFeeRefundAmount = platformFeeRefundEnabled
-      ? this.round(this.getCustomerPlatformFeeAmount(order) * proportion)
+      ? this.getSelectedItemPlatformFeeAmount(order, items)
       : 0;
     const refund = this.calculateRefund(
       order,
@@ -484,6 +467,15 @@ class CancellationService {
       status: rtoSettlement || this.isSeller(actor) || this.isAdmin(actor) ? "approved" : "requested",
       metadata: {
         fullCancellation,
+        itemRefundAllocations: Object.fromEntries(items.map(item => {
+          const shippingAmount = shippingRefundEnabled ? this.getSelectedItemShippingAmount(order, [item]) : 0;
+          const platformFeeAmount = platformFeeRefundEnabled ? this.getSelectedItemPlatformFeeAmount(order, [item]) : 0;
+          const codAmount = selectedItemComponent(order, [item], Number(order.cod_charge_amount || 0));
+          return [String(item.orderItemId), {
+            amount: this.round(Number(item.refundAmount || 0) + shippingAmount + platformFeeAmount + codAmount),
+            shippingAmount, platformFeeAmount, codAmount,
+          }];
+        })),
         sellerSupplyCancellation: scenario === "sellerCancellation" || rtoSettlement,
         reverseSellerShipping: rtoSettlement,
         rtoSettlement,
@@ -694,6 +686,22 @@ class CancellationService {
     const tax = order.summary?.customerPlatformFeeTaxAmount ??
       pricing.customerPlatformFeeTaxAmount ?? pricing.customerPlatformFeeGST ?? 0;
     return this.round(Number(fee) + Number(tax));
+  }
+
+  getSelectedItemPlatformFeeAmount(order = {}, items = []) {
+    const pricing = this.parseJson(order.metadata, {}).pricingSummary || {};
+    const tax = Number(order.summary?.customerPlatformFeeTaxAmount ??
+      pricing.customerPlatformFeeTaxAmount ?? pricing.customerPlatformFeeGST ?? 0);
+    const base = Math.max(this.getCustomerPlatformFeeAmount(order) - tax, 0);
+    return this.round(selectedItemComponent(order, items, base) + selectedItemComponent(order, items, tax));
+  }
+
+  getSelectedItemShippingAmount(order = {}, selectedItems = []) {
+    const allocations = allocateItemShipping(order);
+    return this.round(selectedItems.reduce((sum, selected) => {
+      const index = (order.items || []).findIndex(item => String(item.id) === String(selected.orderItemId));
+      return index < 0 ? sum : sum + prorateMoney(allocations[index], selected.quantity, order.items[index].quantity);
+    }, 0));
   }
 
   getCompletedSellerGroupShippingAmount(order = {}, cancellationItems = []) {

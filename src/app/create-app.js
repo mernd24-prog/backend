@@ -14,6 +14,7 @@ const { connectPostgres } = require("../infrastructure/postgres/postgres-client"
 const { redis } = require("../infrastructure/redis/redis-client");
 const { mongoose } = require("../infrastructure/mongo/mongo-client");
 const { postgresPool } = require("../infrastructure/postgres/postgres-client");
+const { registerSwagger } = require("../api/swagger/register-swagger");
 const { registerRoutes } = require("../api/register-routes");
 const { registerWorkers } = require("../workers/register-workers");
 const { registerCronJobs } = require("../infrastructure/cron/register-cron");
@@ -230,6 +231,7 @@ async function createApp({ startBackgroundServices = true } = {}) {
   app.use(auditLog);
   app.use(createMetricsMiddleware());
 
+  registerSwagger(app);
   registerRoutes(app);
   if (startBackgroundServices) registerBackgroundServices();
 

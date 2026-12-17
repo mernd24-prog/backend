@@ -1,3 +1,4 @@
+const { allocateItemShipping, selectedItemComponent } = require("../../../shared/domain/item-money-allocation");
 const { selectOrderItems } = require("../../../shared/domain/order-request-lock");
 const { withOrderActionLock, assertNoActiveRequests } = require("../../../shared/domain/order-action-guard");
 const { isDoorstepReturn, replacementResolution, validateDoorstepInspection, assertDoorstepTracking } = require("../../../shared/domain/doorstep-return");
@@ -766,8 +767,8 @@ class ReturnServiceClass {
       const orderItemTax = Number(orderItem.tax_amount || 0);
       const taxAmount = prorateMoney(orderItemTax, quantity, orderItem.quantity);
       const orderItemTaxBreakup = this.parseJson(orderItem.tax_breakup, {});
-      const orderItemProductSnapshot = this.parseJson(orderItem.product_snapshot, {});
-      const itemShippingAmount = this.resolveOrderItemShippingAmount(orderItem, orderItemProductSnapshot);
+      const shippingAllocations = allocateItemShipping({ ...order, items: orderItems });
+      const itemShippingAmount = shippingAllocations[orderItems.findIndex(candidate => String(candidate.id) === String(orderItem.id))] || 0;
       // Inclusive GST is already contained in line_total. Only tax explicitly
       // charged in addition to the product price belongs on top of the refund.
       const additionalTaxAmount = prorateMoney(orderItemTaxBreakup.taxPayableAmount, quantity, orderItem.quantity);
@@ -817,11 +818,20 @@ class ReturnServiceClass {
     const createdReturns = [];
     for (const group of grouped.values()) {
       const { sellerId, organizationId, items: sellerItems } = group;
-      const refundBreakup = this.calculateRefundBreakup(sellerItems, order, {
+      const refundOptions = {
         commerceSettings,
-        fullReturn: normalizedItems.length === orderItems.length,
+        fullReturn: normalizedItems.length === orderItems.length && normalizedItems.every(item =>
+          Number(item.quantity) === Number(orderItems.find(source => String(source.id) === String(item.orderItemId))?.quantity),
+        ),
+      };
+      const refundBreakup = this.calculateRefundBreakup(sellerItems, order, refundOptions);
+      // Preserve each product's actual shipping and fee entitlement when several
+      // products share one request. Price-only weighting would move paid shipping
+      // onto a free-shipping product.
+      sellerItems.forEach(item => {
+        item.refundAmount = this.calculateRefundBreakup([item], order, refundOptions).totalRefundAmount;
       });
-      this.allocateItemRefunds(sellerItems, refundBreakup.totalRefundAmount, { setEligible: true });
+      this.allocateItemRefunds(sellerItems, refundBreakup.totalRefundAmount, { setEligible: true, useCurrentRefund: true });
       const returnRequest = await ReturnModel.create({
         returnNumber: this.makeReturnNumber(),
         orderId,
@@ -908,6 +918,8 @@ class ReturnServiceClass {
 
   resolveOrderItemShippingAmount(orderItem = {}, productSnapshot = {}) {
     const shipping = productSnapshot.shipping || {};
+    if (orderItem.shipping_amount == null && orderItem.shipping_fee_amount == null &&
+        (shipping.freeShipping === true || shipping.free_shipping === true)) return 0;
     return Number(
       orderItem.shipping_amount ??
       orderItem.shipping_fee_amount ??
@@ -930,7 +942,10 @@ class ReturnServiceClass {
     const itemShipping = this.round(
       items.reduce((sum, item) => sum + Number(item.shippingAmount || item.shipping_amount || 0), 0),
     );
-    if (itemShipping > 0) {
+    const hasShippingAllocations = items.every(item =>
+      item.shippingAmount != null || item.shipping_amount != null,
+    );
+    if (itemShipping > 0 || hasShippingAllocations) {
       return this.round(Math.min(itemShipping, totalOrderShipping || itemShipping));
     }
     return this.round(totalOrderShipping * proportion);
@@ -964,20 +979,20 @@ class ReturnServiceClass {
       refundPolicy.platformFee,
       Boolean(options.fullReturn),
     )
-      ? this.round(this.getOrderMoney(order, [
+      ? selectedItemComponent(order, items, this.getOrderMoney(order, [
         "customer_platform_fee_amount",
         "customer_platform_fee",
         "customerPlatformFeeAmount",
         "customerPlatformFee",
-      ]) * proportion)
+      ]))
       : 0;
-    const platformFeeTaxRefund = platformFeeRefund > 0
-      ? this.round(this.getOrderMoney(order, [
+    const platformFeeTaxRefund = this.shouldRefundReturnComponent(refundPolicy.platformFee, Boolean(options.fullReturn))
+      ? selectedItemComponent(order, items, this.getOrderMoney(order, [
         "customer_platform_fee_tax_amount",
         "customer_platform_fee_gst",
         "customerPlatformFeeTaxAmount",
         "customerPlatformFeeGST",
-      ]) * proportion)
+      ]))
       : 0;
     const totalRefundAmount = this.round(Math.max(
       itemSubtotal - discountReversal + taxReversal + shippingRefund + platformFeeRefund + platformFeeTaxRefund,
