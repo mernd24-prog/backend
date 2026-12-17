@@ -12,7 +12,7 @@ class BankVerificationService {
     Object.assign(this, { repository, organizations, provider, config, staticMode });
   }
 
-  async context(actor, organizationId) {
+  async context(actor, organizationId, bankDetailsOverride = null) {
     const sellerId = actor.ownerSellerId || actor.sellerId || actor.userId || actor.sub;
     let organization;
     if (organizationId) organization = await this.organizations.findById(organizationId);
@@ -23,18 +23,31 @@ class BankVerificationService {
     if (!organization || String(organization.sellerId) !== String(sellerId)) {
       throw new AppError("Save your business and bank details before verifying this bank account.", 404);
     }
-    const bank = { ...(organization.bankDetails || {}), legalBusinessName: organization.legalBusinessName };
+    const storedBank = organization.bankDetails || {};
+    const bank = {
+      ...storedBank,
+      ...(bankDetailsOverride || {}),
+      legalBusinessName: organization.legalBusinessName,
+    };
     if (!bank.accountHolderName || !/^(?!0+$)\d{9,18}$/.test(bank.accountNumber || "") ||
       !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bank.ifscCode || "")) {
       throw new AppError("Complete valid bank account details before verification.", 400);
     }
-    return { sellerId: String(sellerId), organization, bank, fingerprint: verificationFingerprint(organization) };
+    return {
+      sellerId: String(sellerId),
+      organization,
+      bank,
+      fingerprint: verificationFingerprint({ ...organization, bankDetails: bank }),
+    };
   }
 
   async status(payload, actor) {
-    const initial = await this.context(actor, payload.organizationId);
+    // During the fast profile save, organization mirroring can still be queued.
+    // Validate the submitted bank details here so that status checking does not
+    // fail with a misleading "complete details" error during that short window.
+    const initial = await this.context(actor, payload.organizationId, payload.bankDetails || null);
     return this.repository.withLock(initial.organization.id, async () => {
-      const context = await this.context(actor, initial.organization.id);
+      const context = await this.context(actor, initial.organization.id, payload.bankDetails || null);
       if (payload.bankDetails && bankFingerprint(payload.bankDetails) !== bankFingerprint(context.bank)) {
         return publicVerification(this.staticMode ? { mode: "static" } : {});
       }
@@ -66,7 +79,11 @@ class BankVerificationService {
   }
 
   async assertOnboardingVerified(organization, { allowPendingManual = false } = {}) {
-    const manual = await this.repository.find(organization.id, verificationFingerprint(organization), "manual");
+    const fingerprint = verificationFingerprint(organization);
+    let manual = await this.repository.find(organization.id, fingerprint, "manual");
+    // Temporary onboarding compatibility: profile/org synchronization may lag
+    // the submitted manual record. Payout verification still uses exact identity.
+    if (!manual && allowPendingManual) manual = await this.repository.findLatestManual(organization.id);
     if (organization.documents?.bankProofUrl && manual && (
       (manual.status === "verified" && manual.stage === "manual_reviewed" && manual.reviewed_by && manual.review_note) ||
       (allowPendingManual && manual.status === "review_required" && manual.stage === "manual_submitted")
@@ -98,10 +115,10 @@ class BankVerificationService {
   }
 
   async submitManual(payload, actor) {
-    const initial = await this.context(actor, payload.organizationId);
+    const initial = await this.context(actor, payload.organizationId, payload.bankDetails || null);
     return this.repository.withLock(initial.organization.id, async () => {
-      const context = await this.context(actor, initial.organization.id);
-      const proof = context.organization.documents?.bankProofUrl;
+      const context = await this.context(actor, initial.organization.id, payload.bankDetails || null);
+      const proof = payload.bankProofUrl || context.organization.documents?.bankProofUrl;
       if (!proof) throw new AppError("Upload a cancelled cheque, bank statement or passbook before requesting manual bank review.", 422, null, "BANK_PROOF_REQUIRED");
       let record = await this.repository.find(context.organization.id, context.fingerprint, "manual");
       if (!record) record = await this.repository.create(context.sellerId, context.organization.id, context.fingerprint, "manual");
