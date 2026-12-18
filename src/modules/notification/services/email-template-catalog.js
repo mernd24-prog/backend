@@ -76,6 +76,25 @@ const humanize = (value = "") =>
     .trim()
     .replace(/\b\w/g, (match) => match.toUpperCase());
 
+// Support messages may contain markup from older clients or previously stored
+// queries. Show that content as readable text while continuing to escape it in
+// the email template.
+const plainText = (value = "") =>
+  String(value ?? "")
+    .replace(/<\s*br\s*\/?>/gi, "\n")
+    .replace(/<\s*\/\s*(p|div|li|h[1-6])\s*>/gi, "\n")
+    .replace(/<\s*li\b[^>]*>/gi, "• ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
 const formatMoney = (value, currency = "INR") => {
   const amount = Number(value);
   if (!Number.isFinite(amount)) return "";
@@ -235,7 +254,7 @@ const supportRows = (payload = {}) => compactRows([
   row("Category", humanize(payload.category)),
   row("Status", humanize(payload.status)),
   row("Subject", payload.subject),
-  row("Message", payload.message),
+  row("Message", plainText(payload.message)),
   row("Admin message", payload.adminMessage),
 ]);
 
