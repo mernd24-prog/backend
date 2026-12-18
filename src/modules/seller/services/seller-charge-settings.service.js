@@ -1,3 +1,4 @@
+const { shippingItemReference, completeShippingBreakdown } = require("../../../shared/domain/shipping-breakdown");
 const { knex } = require("../../../infrastructure/postgres/postgres-client");
 const { AppError } = require("../../../shared/errors/app-error");
 const { ShippingProfilesService } = require("../../delivery/services/shipping-profiles.service");
@@ -653,6 +654,7 @@ class SellerChargeSettingsService {
         : money(profile.shippingCharge);
       profileChargeAmount += chargeAmount;
       profileBreakup.push({
+        items: profileGroup.items.map(shippingItemReference),
         shippingProfileId: profile.id,
         shippingProfileName: profile.name,
         sourceTemplateId: profile.sourceTemplateId || null,
@@ -771,6 +773,11 @@ class SellerChargeSettingsService {
         this.withSellerId(group.sellerId, {}, group.organizationId);
       const delivery = settings.delivery;
       let chargeAmount = profileDelivery.amount;
+      const chargeLines = profileDelivery.profiles.map(profile => ({
+        type: 'profile', label: profile.shippingProfileName || 'Shared delivery',
+        shippingProfileId: profile.shippingProfileId, amount: profile.chargeAmount,
+        items: profile.items,
+      }));
       let appliedRule = null;
       let ruleSource = profileDelivery.hasProfiles ? "shipping_profile" : delivery.mode;
 
@@ -805,6 +812,10 @@ class SellerChargeSettingsService {
           firstRule = firstRule || rule;
           amount += this.ruleCharge(rule, workingGroup) * Number(item.quantity || 1);
           amount += money(rule.handlingCharge) * Number(item.quantity || 1);
+          chargeLines.push({ type: 'product', label: item.title || 'Product delivery',
+            ...shippingItemReference(item),
+            amount: money((this.ruleCharge(rule, workingGroup) + money(rule.handlingCharge)) * Number(item.quantity || 1)),
+          });
         }
         return { amount: money(amount), rule: firstRule };
       };
@@ -874,6 +885,7 @@ class SellerChargeSettingsService {
         ruleSource,
         appliedRuleName: appliedRule?.name || null,
         shippingProfiles: profileDelivery.profiles,
+        chargeLines: completeShippingBreakdown(chargeAmount, chargeLines),
         settingsSource: settings.source,
       });
     }
@@ -881,6 +893,7 @@ class SellerChargeSettingsService {
     return {
       amount: money(totalAmount),
       breakup: {
+        breakdownVersion: 1,
         method: "seller_delivery_charge",
         taxPolicy: "exclusive_product_tax_only",
         addressPincode: this.getPostalCode(address),
